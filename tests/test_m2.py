@@ -82,7 +82,8 @@ def test_plan_happy_path_reads_bill_records_sample_and_flushes(tmp_path):
                         "update_food_cart", "get_food_cart", "flush_food_cart"]
     rows = [json.loads(x) for x in (tmp_path / "s.jsonl").read_text().splitlines()]
     assert rows == [{"restaurant_id": "1417272", "item_total": 129.0, "delivery": 0.0,
-                     "taxes_and_charges": 34.93, "to_pay": 164.0, "people": 1, "fees_per_person": 35.0}]
+                     "taxes_and_charges": 34.93, "to_pay": 164.0, "people": 1, "item_count": 1,
+                     "fees_per_person": 35.0}]
     text = "\n".join(lines)
     assert "Split: Person 1 ₹164.00" in text and "addr_demo_1" not in text
     assert "Fees per person   ₹35.00" in text
@@ -185,14 +186,15 @@ def test_refit_fits_model_c_and_saves_only_with_flag(tmp_path):
     lines = []
     new = refit_tax.main([], samples, model, lines.append)
     assert new["platform_fee"] == pytest.approx(17.98)
-    assert new["packaging"] == pytest.approx({"1417272": 10.5, "303330": 0.0})
+    assert new["packaging"] == {"1417272": {"mode": "per_order", "amount": 10.5},
+                                "303330": {"mode": "per_order", "amount": 0.0}}
     assert new["margin"] == DEFAULT_TAX_MODEL["margin"]  # carried over, not fitted
     assert not model.exists() and "Not saved" in lines[-1]
     text = "\n".join(lines)
     assert "mean abs error: old ₹2.63, new ₹0.00, loo ₹5.25" in text
     refit_tax.main(["--save"], samples, model, lines.append)
     saved = load_tax_model(model)
-    assert saved["packaging"] == pytest.approx(new["packaging"])
+    assert saved["packaging"] == new["packaging"]
     assert {k: v for k, v in saved.items() if k != "packaging"} == \
         pytest.approx({k: v for k, v in new.items() if k != "packaging"})
 
@@ -208,7 +210,7 @@ def test_leave_one_out_treats_single_restaurant_as_unknown():
     loo = refit_tax.leave_one_out(ROWS, dict(DEFAULT_TAX_MODEL))
     # Pehli Rasoi is seen once: without its row it is unknown -> max other packaging (0).
     assert loo[2] == pytest.approx(34.43 - 10.5)
-    # 303330 likewise: unknown -> max packaging seen (Pehli's 10.5): overestimates, by design.
+    # 303330 likewise: unknown -> median of the other known packaging (Pehli's 10.5 alone).
     assert loo[3] == pytest.approx(32.98 + 10.5)
     assert refit_tax.leave_one_out(ROWS[:1], dict(DEFAULT_TAX_MODEL)) == [None]
 

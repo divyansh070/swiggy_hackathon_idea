@@ -7,7 +7,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 from budget_engine import (  # noqa: E402
-    DEFAULT_TAX_MODEL, estimate_taxes, fee_breakdown, estimate_to_pay, fit_tax_model, load_tax_model,
+    DEFAULT_TAX_MODEL, _validated, estimate_taxes, fee_breakdown, estimate_to_pay, fit_tax_model, load_tax_model,
     packaging_for, rank_candidates, save_tax_model, split,
 )
 
@@ -23,6 +23,10 @@ MENU = load("02_search_menu_veg_thali.json")["items"]
 PEHLI = "1417272"
 # Model C as fitted on the real cart samples; tests pin it so a refit doesn't move them.
 MODEL_C = {**DEFAULT_TAX_MODEL, "platform_fee": 17.98, "packaging": {PEHLI: 10.5, "303330": 0.0}}
+
+
+def per_order(**amounts):
+    return {rid: {"mode": "per_order", "amount": v} for rid, v in amounts.items()}
 
 
 def test_model_c_reproduces_masked_sample_exactly():
@@ -160,7 +164,9 @@ def test_packaging_known_unknown_and_legacy():
     assert packaging_for(MODEL_C, PEHLI) == 10.5
     assert packaging_for(MODEL_C, 1417272) == 10.5  # int ids from search results
     assert packaging_for(MODEL_C, "303330") == 0.0
-    assert packaging_for(MODEL_C, "never-seen") == 10.5  # unknown: largest seen
+    assert packaging_for(MODEL_C, "never-seen") == 5.25  # unknown: median of known (10.50, 0)
+    three = {**MODEL_C, "packaging": {**MODEL_C["packaging"], "big": 30.48}}  # today's real fit
+    assert packaging_for(three, "never-seen") == 10.5  # median, not the 30.48 outlier
     assert packaging_for(MODEL_C, None) == 0.0  # sample row from before restaurant_id
     assert packaging_for(DEFAULT_TAX_MODEL, "never-seen") == 0.0  # nothing seen yet
 
@@ -190,7 +196,8 @@ REAL_ROWS = [  # data/cart_samples.jsonl as recorded
 def test_fit_on_real_rows_is_exact():
     fit = fit_tax_model(REAL_ROWS)
     assert fit["platform_fee"] == pytest.approx(17.98)
-    assert fit["packaging"] == pytest.approx({PEHLI: 10.5, "303330": 0.0})
+    assert fit["packaging"] == {PEHLI: {"mode": "per_order", "amount": 10.5},
+                                "303330": {"mode": "per_order", "amount": 0.0}}
     m = {**DEFAULT_TAX_MODEL, **fit}
     for r in REAL_ROWS:
         assert estimate_taxes(r["item_total"], m, r.get("restaurant_id")) == pytest.approx(r["taxes_and_charges"])
@@ -201,13 +208,13 @@ def test_fit_without_legacy_rows_uses_lowest_restaurant():
             {"restaurant_id": "a", "item_total": 200, "taxes_and_charges": 30},   # resid 20
             {"restaurant_id": "b", "item_total": 100, "taxes_and_charges": 37}]   # resid 32
     fit = fit_tax_model(rows)
-    assert fit["platform_fee"] == 20 and fit["packaging"] == {"a": 0.0, "b": 12.0}
+    assert fit["platform_fee"] == 20 and fit["packaging"] == per_order(a=0.0, b=12.0)
 
 
 def test_fit_clamps_packaging_and_rejects_bad_input():
     rows = [{"item_total": 100, "taxes_and_charges": 25},                       # platform 20
             {"restaurant_id": "cheap", "item_total": 100, "taxes_and_charges": 23}]  # below baseline
-    assert fit_tax_model(rows)["packaging"] == {"cheap": 0.0}
+    assert fit_tax_model(rows)["packaging"] == per_order(cheap=0.0)
     for bad in ([], [{"item_total": 0, "taxes_and_charges": 5}],
                 [{"item_total": 100, "taxes_and_charges": -1}],
                 [{"item_total": 100, "taxes_and_charges": 1}]):  # platform would be negative
@@ -222,9 +229,12 @@ def test_load_save_tax_model(tmp_path):
     assert load_tax_model(legacy) == {**DEFAULT_TAX_MODEL, "margin": 0.1}  # old keys ignored
     p = tmp_path / "m.json"
     save_tax_model({**MODEL_C, "extra": "dropped"}, p)
-    assert load_tax_model(p) == MODEL_C
+    assert load_tax_model(p) == _validated(MODEL_C)
+    assert load_tax_model(p)["packaging"][PEHLI] == {"mode": "per_order", "amount": 10.5}
     assert set(json.loads(p.read_text())) == set(DEFAULT_TAX_MODEL)
-    for bad in ({"margin": -0.1}, {"packaging": {"r": -1}}):
+    for bad in ({"margin": -0.1}, {"packaging": {"r": -1}},
+                {"packaging": {"r": {"mode": "per_item", "amount": -1}}},
+                {"packaging": {"r": {"mode": "per_kg", "amount": 1}}}):
         with pytest.raises(ValueError):
             save_tax_model(bad, p)
         (tmp_path / "bad.json").write_text(json.dumps(bad))
@@ -238,4 +248,47 @@ def test_fee_breakdown_parts_add_up_to_real_lump():
     assert (fb["gst"], fb["platform_fee"], fb["packaging"], fb["other"]) == (15.0, 17.98, 0.0, 0.52)
     assert round(sum(fb[k] for k in ("gst", "platform_fee", "packaging", "small_cart_fee", "other")), 2) == 33.50
     unknown = fee_breakdown({"item_total": 100, "taxes_and_charges": 20.0}, MODEL_C, "never-seen")
-    assert unknown["packaging"] == 10.5 and unknown["other"] == -13.48  # model overshoots: shown, not hidden
+    assert unknown["packaging"] == 5.25 and unknown["other"] == -8.23  # model overshoots: shown, not hidden
+
+
+# --- per-item packaging ----------------------------------------------------------------------
+
+def rows_for(rid, residual_fn, counts, platform=20.0, price=100.0):
+    """Rows whose taxes are 5% GST + platform + residual_fn(n), with legacy rows pinning platform."""
+    legacy = [{"item_total": 100.0, "taxes_and_charges": 5.0 + platform}]
+    return legacy + [{"restaurant_id": rid, "item_count": n, "item_total": price * n,
+                      "taxes_and_charges": round(0.05 * price * n + platform + residual_fn(n), 2)}
+                     for n in counts]
+
+
+def test_fit_picks_per_item_when_counts_differ_and_it_explains_better():
+    fit = fit_tax_model(rows_for("r", lambda n: 8.0 * n, [1, 2, 4]))
+    assert fit["packaging"] == {"r": {"mode": "per_item", "amount": 8.0}}
+
+
+def test_fit_keeps_per_order_when_flat_or_undecidable():
+    # Pehli Rasoi's real pattern: ₹10.50 whether 1, 2 or 3 thalis
+    assert fit_tax_model(rows_for("r", lambda n: 10.5, [1, 2, 3]))["packaging"]["r"]["mode"] == "per_order"
+    # one item count only: both modes fit equally, so per_order (a tie never flips)
+    assert fit_tax_model(rows_for("r", lambda n: 9.0 * n, [3, 3]))["packaging"] == per_order(r=27.0)
+    # an unknown item count anywhere: can't test per_item
+    rows = rows_for("r", lambda n: 8.0 * n, [1, 2])
+    del rows[1]["item_count"]
+    assert fit_tax_model(rows)["packaging"]["r"]["mode"] == "per_order"
+
+
+def test_per_item_packaging_scales_and_unknown_takes_median_for_that_cart():
+    m = {**DEFAULT_TAX_MODEL, **FLAT, "packaging": {"flat": 12.0, "each": {"mode": "per_item", "amount": 5.0}}}
+    assert packaging_for(m, "each", 1) == 5.0 and packaging_for(m, "each", 4) == 20.0
+    assert packaging_for(m, "flat", 4) == 12.0
+    assert packaging_for(m, "never-seen", 1) == 8.5   # median(12 flat, 1 x 5)
+    assert packaging_for(m, "never-seen", 4) == 16.0  # median(12 flat, 4 x 5)
+    assert packaging_for(m, None, 4) == 0.0           # legacy row
+    assert estimate_taxes(100, m, "each", 3) == estimate_taxes(100, m, "flat", 1) + 3.0
+
+
+def test_rank_charges_per_item_packaging_per_head():
+    items = [{"menu_item_id": "x", "name": "Thali", "restaurant_id": "each", "restaurant_name": "R",
+              "price": 100, "isVeg": 1, "inStock": 1}]
+    m = {**FLAT, "packaging": {"each": {"mode": "per_item", "amount": 10.0}}}
+    assert rank_candidates(items, 10_000, 3, False, model=m)[0]["est_to_pay"] == 330.0  # 300 + 3 x 10

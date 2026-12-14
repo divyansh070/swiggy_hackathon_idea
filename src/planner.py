@@ -29,7 +29,8 @@ def fees_per_person(pricing: dict, people: int) -> float:
     return round((pricing["to_pay"] - pricing["item_total"]) / people, 2)
 
 
-def record_sample(pricing: dict, people: int, restaurant_id, path: Path = SAMPLES_PATH) -> dict:
+def record_sample(pricing: dict, people: int, restaurant_id, path: Path = SAMPLES_PATH,
+                  item_count: int | None = None) -> dict:
     """Append the bill numbers for refit_tax. Only ID kept: the restaurant's (public)."""
     row = {
         "restaurant_id": str(restaurant_id),
@@ -38,6 +39,7 @@ def record_sample(pricing: dict, people: int, restaurant_id, path: Path = SAMPLE
         "taxes_and_charges": float(pricing["taxes_and_charges"]),
         "to_pay": float(pricing["to_pay"]),
         "people": people,
+        "item_count": item_count if item_count is not None else people,  # one dish x people
         "fees_per_person": fees_per_person(pricing, people),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -126,7 +128,7 @@ async def plan(client, query: str, people: int, budget: float, veg: bool, sort: 
                 log(f"- {name}: cart didn't match what we added ({got}), skipping")
                 continue
             p = data["pricing"]
-            record_sample(p, people, rid, samples_path)
+            record_sample(p, people, rid, samples_path, item_count=sum(got.values()))
             if p["to_pay"] > budget:
                 log(f"- {name}: real bill ₹{p['to_pay']} is over ₹{budget:g}, trying next")
                 continue
@@ -140,7 +142,8 @@ async def plan(client, query: str, people: int, budget: float, veg: bool, sort: 
                 "estimate": {
                     "ranking": cart["est_to_pay"],
                     "assumed_delivery": model["assumed_delivery"],
-                    "with_real_delivery": estimate_to_pay(p["item_total"], p.get("delivery_charge", 0), model, rid),
+                    "with_real_delivery": estimate_to_pay(p["item_total"], p.get("delivery_charge", 0), model, rid,
+                                                         sum(got.values())),
                 },
                 "people": people,
                 "query": query,

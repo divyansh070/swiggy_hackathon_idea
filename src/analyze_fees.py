@@ -8,7 +8,7 @@ import argparse
 import statistics
 from pathlib import Path
 
-from .budget_engine import DEFAULT_TAX_MODEL, estimate_taxes, fit_tax_model, packaging_for
+from .budget_engine import DEFAULT_TAX_MODEL, estimate_taxes, fit_tax_model, packaging_for, packaging_label
 from .planner import SAMPLES_PATH, load_samples
 
 
@@ -16,14 +16,26 @@ def components_table(rows: list, model: dict) -> list:
     lines = [f"{'restaurant':<12}{'people':>7}{'food':>9}{'GST 5%':>9}{'platform':>10}{'packaging':>11}"
              f"{'unexpl.':>9}{'taxes':>9}{'delivery':>10}{'to pay':>9}"]
     for r in rows:
-        rid, food = r.get("restaurant_id"), r["item_total"]
+        rid, food, n = r.get("restaurant_id"), r["item_total"], r.get("item_count", 1)
         gst = food * model["gst_rate"]
-        pack = packaging_for(model, rid)
-        other = r["taxes_and_charges"] - estimate_taxes(food, model, rid)
+        pack = packaging_for(model, rid, n)
+        other = r["taxes_and_charges"] - estimate_taxes(food, model, rid, n)
         other = round(other, 2) + 0.0  # no "-0.00"
         lines.append(f"{rid or '?':<12}{r.get('people', '?'):>7}{food:>9.2f}{gst:>9.2f}"
                      f"{model['platform_fee']:>10.2f}{pack:>11.2f}{other:>9.2f}"
                      f"{r['taxes_and_charges']:>9.2f}{r.get('delivery', 0):>10.2f}{r['to_pay']:>9.2f}")
+    return lines
+
+
+def packaging_lines(rows: list, model: dict) -> list:
+    """One line per restaurant: fitted packaging and the item counts it was fitted on."""
+    lines = []
+    for rid, entry in model["packaging"].items():
+        counts = sorted({r["item_count"] for r in rows if r.get("restaurant_id") == rid and "item_count" in r})
+        lines.append(f"{rid:<12}{packaging_label(entry):<20}item counts seen: "
+                     + (", ".join(map(str, counts)) or "?"))
+    lines.append(f"{'unseen':<12}{packaging_label(packaging_for(model, 'unseen')):<20}"
+                 "median of known restaurants (1-item cart)")
     return lines
 
 
@@ -68,7 +80,10 @@ def main(argv=None, samples_path: Path = SAMPLES_PATH, out=print):
 
     out(f"Bill components ({len(rows)} real carts; split inferred, totals are Swiggy's)")
     out(f"Fitted: GST {model['gst_rate']:.0%} of food + platform ₹{model['platform_fee']:.2f}/order"
-        f" + packaging by restaurant {model['packaging']}\n")
+        " + packaging by restaurant:\n")
+    for line in packaging_lines(rows, model):
+        out("  " + line)
+    out("")
     for line in components_table(rows, model):
         out("  " + line)
     out("\nFees per person by party size (measured: to pay - food)\n")

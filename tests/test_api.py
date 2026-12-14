@@ -180,10 +180,10 @@ def test_metrics(env):
     assert m["fees_saved_by_pooling"]["by_party_size"] == {"3": 56.89}
 
 
-def test_pooling_saving_unknown_kitchen_uses_max_packaging():
+def test_pooling_saving_unknown_kitchen_uses_median_packaging():
     bill = {"item_total": 300, "to_pay": 333, "delivery_charge": 0}
-    # unknown restaurant: solo each = 75*5% + 17.98 + 10.50 (max packaging) = 32.23; *4 - 33 = 95.92
-    assert pooling_saving(bill, 4, "never-seen", MODEL_C) == 95.92
+    # unknown restaurant: solo each = 75*5% + 17.98 + 5.25 (median of 10.50 and 0) = 26.98; *4 - 33 = 74.92
+    assert pooling_saving(bill, 4, "never-seen", MODEL_C) == 74.92
     assert pooling_saving(bill, 4, "303330", MODEL_C) == 53.92  # no packaging there
 
 

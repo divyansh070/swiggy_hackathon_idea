@@ -15,7 +15,9 @@ def pooling_saving(bill: dict, people: int, restaurant_id, model: dict) -> float
     member's share of food + platform fee + packaging + the same delivery charge, per order).
     """
     pooled = bill["to_pay"] - bill["item_total"]
-    solo_each = estimate_taxes(bill["item_total"] / people, model, restaurant_id) + bill.get("delivery_charge", 0)
+    # one dish each (planner carts are one dish x people), so a solo order is 1 item
+    solo_each = (estimate_taxes(bill["item_total"] / people, model, restaurant_id, item_count=1)
+                 + bill.get("delivery_charge", 0))
     return round(people * solo_each - pooled, 2)
 
 

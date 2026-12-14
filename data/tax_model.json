@@ -6,7 +6,21 @@
   "margin": 0.05,
   "assumed_delivery": 0.0,
   "packaging": {
-    "1417272": 10.5,
-    "303330": 0.0
+    "1260988": {
+      "mode": "per_order",
+      "amount": 30.48
+    },
+    "1417272": {
+      "mode": "per_order",
+      "amount": 10.5
+    },
+    "303330": {
+      "mode": "per_order",
+      "amount": 0.0
+    },
+    "917323": {
+      "mode": "per_order",
+      "amount": 0.0
+    }
   }
 }

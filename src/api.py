@@ -130,7 +130,7 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
                  "balance_after": round(check["balances"][m] - check["shares"][m], 2),
                  "shortfall": check["shortfall"][m]}
                 for m in body.members],
-            "fee_breakdown": fee_breakdown(result["bill"], model, rid),
+            "fee_breakdown": fee_breakdown(result["bill"], model, rid, sum(i["quantity"] for i in result["items"])),
             "saving_per_person": round(metrics.pooling_saving(result["bill"], n, rid, model) / n, 2)
             if n > 1 else 0.0,
             "expires_at": saved["expires_at"],
