@@ -1,6 +1,12 @@
 {
-  "tax_ratio": 0.27077519379844963,
-  "fixed_fee": 0.0,
-  "margin": 0.1,
-  "_source": "docs/samples_masked/05_get_food_cart.json: item_total 129, taxes_and_charges 34.93"
+  "gst_rate": 0.05,
+  "platform_fee": 17.98,
+  "small_cart_fee": 0.0,
+  "small_cart_below": 0.0,
+  "margin": 0.05,
+  "assumed_delivery": 0.0,
+  "packaging": {
+    "1417272": 10.5,
+    "303330": 0.0
+  }
 }

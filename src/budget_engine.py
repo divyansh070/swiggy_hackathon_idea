@@ -8,65 +8,106 @@ import statistics
 from pathlib import Path
 
 TAX_MODEL_PATH = Path(__file__).resolve().parent.parent / "data" / "tax_model.json"
-# Fallback when data/tax_model.json is missing: fitted from one cart
-# (docs/samples_masked/05_get_food_cart.json: item_total 129, taxes_and_charges 34.93).
-DEFAULT_TAX_MODEL = {"tax_ratio": 34.93 / 129, "fixed_fee": 0.0, "margin": 0.10}
-# Same sample: delivery was free, but delivery_charge_strikeoff was 39. Assume we pay it.
-ASSUMED_DELIVERY = 39
+# Fee model C: taxes_and_charges = gst_rate * item_total + platform_fee
+#   + packaging[restaurant_id] + (small_cart_fee if item_total < small_cart_below).
+# Swiggy's bill only gives the lump; the components were inferred from cart samples
+# (see src/analyze_fees.py). Packaging is per restaurant, GST included; a restaurant we
+# have no sample for gets the largest packaging seen, so we err high.
+# assumed_delivery is only for ranking; the real to_pay from get_food_cart is the gate.
+DEFAULT_TAX_MODEL = {
+    "gst_rate": 0.05,          # GST on restaurant food
+    "platform_fee": 17.98,     # per order, GST included; same on ₹90..₹300 carts
+    "small_cart_fee": 0.0,     # none seen yet
+    "small_cart_below": 0.0,   # item_total below this pays small_cart_fee
+    "margin": 0.05,
+    "assumed_delivery": 0.0,
+    "packaging": {},           # restaurant_id -> ₹ incl. GST
+}
+NUMERIC_KEYS = tuple(k for k in DEFAULT_TAX_MODEL if k != "packaging")
 SORTS = ("value", "cheapest")
 
 
+def _validated(model: dict) -> dict:
+    clean = {k: float(model.get(k, DEFAULT_TAX_MODEL[k])) for k in NUMERIC_KEYS}
+    clean["packaging"] = {str(r): float(v) for r, v in (model.get("packaging") or {}).items()}
+    if any(v < 0 for v in clean.values() if isinstance(v, float)) or \
+            any(v < 0 for v in clean["packaging"].values()):
+        raise ValueError(f"fee model values must be >= 0: {clean}")
+    return clean
+
+
 def load_tax_model(path: Path = TAX_MODEL_PATH) -> dict:
-    """tax_ratio, fixed_fee, margin from JSON; missing file or keys fall back to defaults."""
-    model = dict(DEFAULT_TAX_MODEL)
-    if Path(path).exists():
-        stored = json.loads(Path(path).read_text())
-        model.update({k: float(stored[k]) for k in DEFAULT_TAX_MODEL if k in stored})
-    if any(model[k] < 0 for k in DEFAULT_TAX_MODEL):
-        raise ValueError(f"tax model values must be >= 0: {model}")
-    return model
+    """Fee model from JSON; a missing file or key falls back to DEFAULT_TAX_MODEL."""
+    stored = json.loads(Path(path).read_text()) if Path(path).exists() else {}
+    return _validated(stored)
 
 
 def save_tax_model(model: dict, path: Path = TAX_MODEL_PATH) -> None:
-    """Write tax_ratio, fixed_fee, margin to JSON (validated the same way load does)."""
-    clean = {k: float(model[k]) for k in DEFAULT_TAX_MODEL}
-    if any(v < 0 for v in clean.values()):
-        raise ValueError(f"tax model values must be >= 0: {clean}")
+    """Write the fee model to JSON; missing keys take defaults, extra keys are dropped."""
+    clean = _validated(model)
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    Path(path).write_text(json.dumps(clean, indent=2) + "\n")
+    Path(path).write_text(json.dumps(clean, indent=2, sort_keys=False) + "\n")
 
 
-def fit_tax_model(cart_samples: list) -> dict:
-    """Least-squares fit of taxes = tax_ratio * item_total + fixed_fee.
+def packaging_for(model: dict, restaurant_id=None) -> float:
+    """Known restaurant: its packaging. Unknown restaurant: the largest seen (0 if none).
 
-    cart_samples: [(item_total, taxes_and_charges), ...] from get_food_cart pricing.
-    One sample, or all at the same item_total, can't separate the two terms: the fit then
-    goes through the origin (fixed_fee 0). A negative intercept is also refit through the
-    origin, so the model never promises a discount.
+    None means a sample row logged before restaurant_id existed: counted as no packaging.
     """
-    if not cart_samples:
-        raise ValueError("need at least one (item_total, taxes) sample")
-    xs = [float(x) for x, _ in cart_samples]
-    ys = [float(y) for _, y in cart_samples]
-    if any(x <= 0 for x in xs) or any(y < 0 for y in ys):
-        raise ValueError("item_total must be > 0 and taxes >= 0")
-    n, mx, my = len(xs), sum(xs) / len(xs), sum(ys) / len(ys)
-    sxx = sum((x - mx) ** 2 for x in xs)
-    if n > 1 and sxx > 0:
-        ratio = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
-        fee = my - ratio * mx
-        if ratio >= 0 and fee >= 0:
-            return {"tax_ratio": ratio, "fixed_fee": fee}
-    ratio = sum(x * y for x, y in zip(xs, ys)) / sum(x * x for x in xs)
-    return {"tax_ratio": ratio, "fixed_fee": 0.0}
+    if restaurant_id is None:
+        return 0.0
+    pack = model.get("packaging") or {}
+    return pack.get(str(restaurant_id), max(pack.values(), default=0.0))
 
 
-def estimate_to_pay(item_total: float, delivery: float, model: dict = None) -> float:
+def estimate_taxes(item_total: float, model: dict, restaurant_id=None) -> float:
+    """Model C's taxes_and_charges, no margin."""
+    small = model["small_cart_fee"] if item_total < model["small_cart_below"] else 0.0
+    return (item_total * model["gst_rate"] + model["platform_fee"] + small
+            + packaging_for(model, restaurant_id))
+
+
+def fit_tax_model(rows: list, gst_rate: float = DEFAULT_TAX_MODEL["gst_rate"]) -> dict:
+    """Fit platform_fee and packaging[restaurant_id] from cart sample rows.
+
+    rows: dicts with item_total, taxes_and_charges and optionally restaurant_id.
+    GST is fixed (statutory), so residual = taxes - gst_rate * item_total.
+    Rows without restaurant_id count as no packaging, so their median residual is the
+    platform fee. With no such rows, the lowest restaurant residual is (assumes at least
+    one restaurant charges no packaging). Each restaurant's packaging is its median residual
+    above that, never negative.
+    """
+    if not rows:
+        raise ValueError("need at least one cart sample")
+    for r in rows:
+        if r["item_total"] <= 0 or r["taxes_and_charges"] < 0:
+            raise ValueError(f"item_total must be > 0 and taxes >= 0: {r}")
+    def resid(r):
+        return r["taxes_and_charges"] - gst_rate * r["item_total"]
+
+    baseline = [resid(r) for r in rows if r.get("restaurant_id") is None]
+    by_rest = {}
+    for r in rows:
+        if r.get("restaurant_id") is not None:
+            by_rest.setdefault(str(r["restaurant_id"]), []).append(resid(r))
+    per_rest = {rid: statistics.median(v) for rid, v in by_rest.items()}
+    platform = statistics.median(baseline) if baseline else min(per_rest.values())
+    if platform < 0:
+        raise ValueError(f"fitted platform fee is negative ({platform:.2f}); check gst_rate")
+    return {
+        "gst_rate": gst_rate,
+        "platform_fee": round(platform, 4),
+        "packaging": {rid: round(max(0.0, v - platform), 4) for rid, v in sorted(per_rest.items())},
+    }
+
+
+def estimate_to_pay(item_total: float, delivery: float, model: dict = None,
+                    restaurant_id=None) -> float:
     """Upper-bound estimate of Swiggy's to_pay for a cart, in whole rupees."""
     if item_total < 0 or delivery < 0:
         raise ValueError("item_total and delivery must be >= 0")
-    m = model or load_tax_model()
-    raw = item_total * (1 + m["tax_ratio"]) + m["fixed_fee"] + delivery
+    m = _validated(model) if model else load_tax_model()
+    raw = item_total + estimate_taxes(item_total, m, restaurant_id) + delivery
     return float(math.ceil(round(raw * (1 + m["margin"]), 2)))
 
 
@@ -93,7 +134,7 @@ def rank_candidates(menu_items: list, budget: float, n_people: int, veg_only: bo
         raise ValueError("n_people must be >= 1")
     if sort_by not in SORTS:
         raise ValueError(f"sort_by must be one of {SORTS}")
-    m = model or load_tax_model()
+    m = _validated(model) if model else load_tax_model()
     # ponytail: one dish x n_people per cart, not mixed baskets; add a knapsack when
     # people want different dishes.
     fits = []
@@ -101,7 +142,7 @@ def rank_candidates(menu_items: list, budget: float, n_people: int, veg_only: bo
         if not it.get("inStock", 1) or (veg_only and not it.get("isVeg")):
             continue
         item_total = it["price"] * n_people
-        to_pay = estimate_to_pay(item_total, ASSUMED_DELIVERY, m)
+        to_pay = estimate_to_pay(item_total, m["assumed_delivery"], m, it["restaurant_id"])
         if to_pay <= budget:
             fits.append((it, item_total, to_pay, _rating(it)))
 

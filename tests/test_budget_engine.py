@@ -7,7 +7,8 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 from budget_engine import (  # noqa: E402
-    DEFAULT_TAX_MODEL, estimate_to_pay, fit_tax_model, load_tax_model, rank_candidates, split,
+    DEFAULT_TAX_MODEL, estimate_taxes, estimate_to_pay, fit_tax_model, load_tax_model,
+    packaging_for, rank_candidates, save_tax_model, split,
 )
 
 SAMPLES = ROOT / "docs" / "samples_masked"
@@ -19,19 +20,25 @@ def load(name):
 
 CART = load("05_get_food_cart.json")["data"]["pricing"]
 MENU = load("02_search_menu_veg_thali.json")["items"]
+PEHLI = "1417272"
+# Model C as fitted on the real cart samples; tests pin it so a refit doesn't move them.
+MODEL_C = {**DEFAULT_TAX_MODEL, "platform_fee": 17.98, "packaging": {PEHLI: 10.5, "303330": 0.0}}
 
 
-def test_stored_model_is_fit_of_sample():
-    fitted = fit_tax_model([(CART["item_total"], CART["taxes_and_charges"])])
-    stored = load_tax_model()
-    assert stored["tax_ratio"] == pytest.approx(fitted["tax_ratio"])
-    assert stored["fixed_fee"] == fitted["fixed_fee"] == 0
-    assert stored == pytest.approx(DEFAULT_TAX_MODEL)
+def test_model_c_reproduces_masked_sample_exactly():
+    # Pehli Rasoi ₹129: 6.45 GST + 17.98 platform + 10.50 packaging = 34.93
+    assert estimate_taxes(CART["item_total"], MODEL_C, PEHLI) == pytest.approx(CART["taxes_and_charges"])
+
+
+def test_stored_model_file_loads():
+    m = load_tax_model()
+    assert set(m) == set(DEFAULT_TAX_MODEL) and isinstance(m["packaging"], dict)
 
 
 def test_estimate_covers_real_bill_without_overshooting():
-    est = estimate_to_pay(CART["item_total"], CART["delivery_charge"])
-    assert CART["to_pay"] <= est <= CART["to_pay"] * 1.15
+    est = estimate_to_pay(CART["item_total"], CART["delivery_charge"], MODEL_C, PEHLI)
+    assert est == 173.0  # 163.93 * 1.05 margin, rounded up
+    assert CART["to_pay"] <= est <= CART["to_pay"] * 1.06
     assert est == int(est)  # whole rupees
 
 
@@ -41,15 +48,16 @@ def test_estimate_rejects_negative():
 
 
 def test_rank_cheapest_dish_estimate():
-    # ₹119 thali: (119*1.2708 + 39 delivery) * 1.1 = 209.2 -> 210. Fits 210, not 209.
-    assert [c["dish"] for c in rank_candidates(MENU, 210, 1, True)] == ["Normal thali"]
-    assert rank_candidates(MENU, 209, 1, True) == []
+    # ₹119 thali at Pehli Rasoi: (119 + 5.95 + 17.98 + 10.50) * 1.05 = 161.1 -> 162.
+    assert [c["dish"] for c in rank_candidates(MENU, 162, 1, True, model=MODEL_C)] == ["Normal thali"]
+    assert rank_candidates(MENU, 161, 1, True, model=MODEL_C) == []
 
 
 def test_rank_budget_filters_and_orders():
-    carts = rank_candidates(MENU, budget=400, n_people=1, veg_only=True)
+    carts = rank_candidates(MENU, budget=300, n_people=1, veg_only=True, model=MODEL_C)
     names = [c["dish"] for c in carts]
-    # ₹119 (Pehli Rasoi, NEW) and ₹150 (Eco Thali, 4.3) fit; ₹290+ dishes don't.
+    # ₹119 (Pehli Rasoi, NEW, est 162) and ₹150 (Eco Thali, 4.3, unknown kitchen so max
+    # packaging: est 196) fit; ₹290 (est 350) doesn't.
     # Pehli Rasoi gets the median rating (4.3) and wins on price.
     assert names == ["Normal thali", "Eco Thali"]
     assert carts[0]["rating"] == 4.3 and carts[0]["rating_imputed"] is True
@@ -58,7 +66,7 @@ def test_rank_budget_filters_and_orders():
 
 
 def test_rank_one_cart_per_restaurant_keeps_best():
-    carts = rank_candidates(MENU, budget=10_000, n_people=2, veg_only=True)
+    carts = rank_candidates(MENU, budget=10_000, n_people=2, veg_only=True, model=MODEL_C)
     ids = [c["restaurant_id"] for c in carts]
     assert len(ids) == len(set(ids))
     bfi = next(c for c in carts if c["restaurant_id"] == "1069191")
@@ -78,7 +86,7 @@ def test_rank_veg_only_and_stock():
 
 
 def test_rank_no_fit_and_bad_people():
-    assert rank_candidates(MENU, budget=50, n_people=1, veg_only=True) == []
+    assert rank_candidates(MENU, budget=50, n_people=1, veg_only=True, model=MODEL_C) == []
     with pytest.raises(ValueError):
         rank_candidates(MENU, 500, 0, True)
 
@@ -98,7 +106,7 @@ def test_split_even_and_errors():
         split(-1, ["a"])
 
 
-FLAT = {"tax_ratio": 0.0, "fixed_fee": 0.0, "margin": 0.0}  # to_pay = price + 39 delivery
+FLAT = {"gst_rate": 0.0, "platform_fee": 0.0, "margin": 0.0, "assumed_delivery": 0.0}  # to_pay = price
 
 
 def dish(name, price, rating=None, rid=None):
@@ -119,7 +127,7 @@ def test_unrated_gets_median_of_fitting_candidates():
 
 
 def test_sort_by_value_vs_cheapest():
-    items = [dish("cheap", 100, "3.0"), dish("good", 120, "5.0")]  # to_pay 139 vs 159
+    items = [dish("cheap", 100, "3.0"), dish("good", 120, "5.0")]  # to_pay 100 vs 120
     by_value = rank_candidates(items, 500, 1, True, model=FLAT)
     by_price = rank_candidates(items, 500, 1, True, sort_by="cheapest", model=FLAT)
     assert [c["dish"] for c in by_value] == ["good", "cheap"]
@@ -134,38 +142,91 @@ def test_cheapest_keeps_cheapest_dish_per_restaurant():
     assert [c["dish"] for c in rank_candidates(items, 500, 1, True, "value", FLAT)] == ["y"]
 
 
-def test_estimate_uses_fixed_fee_and_margin():
-    model = {"tax_ratio": 0.1, "fixed_fee": 10.0, "margin": 0.5}
-    assert estimate_to_pay(100, 0, model) == 180.0  # (110 + 10) * 1.5
+def test_assumed_delivery_comes_from_model():
+    items = [dish("a", 100, "4.0")]
+    assert rank_candidates(items, 100, 1, True, model=FLAT)[0]["est_to_pay"] == 100
+    with_delivery = {**FLAT, "assumed_delivery": 39.0}
+    assert rank_candidates(items, 100, 1, True, model=with_delivery) == []
+    assert rank_candidates(items, 139, 1, True, model=with_delivery)[0]["est_to_pay"] == 139
 
 
-def test_fit_recovers_exact_line():
-    samples = [(x, 0.05 * x + 20) for x in (100, 250, 400)]
-    fit = fit_tax_model(samples)
-    assert fit["tax_ratio"] == pytest.approx(0.05) and fit["fixed_fee"] == pytest.approx(20)
+def test_defaults_are_no_delivery_and_five_percent_margin():
+    assert DEFAULT_TAX_MODEL["assumed_delivery"] == 0 and DEFAULT_TAX_MODEL["margin"] == 0.05
 
 
-def test_fit_least_squares_on_noisy_points():
-    fit = fit_tax_model([(100, 31), (200, 49), (300, 71)])
-    assert fit["tax_ratio"] == pytest.approx(0.2) and fit["fixed_fee"] == pytest.approx(10.333, abs=1e-3)
+# --- fee model C -------------------------------------------------------------------------
+
+def test_packaging_known_unknown_and_legacy():
+    assert packaging_for(MODEL_C, PEHLI) == 10.5
+    assert packaging_for(MODEL_C, 1417272) == 10.5  # int ids from search results
+    assert packaging_for(MODEL_C, "303330") == 0.0
+    assert packaging_for(MODEL_C, "never-seen") == 10.5  # unknown: largest seen
+    assert packaging_for(MODEL_C, None) == 0.0  # sample row from before restaurant_id
+    assert packaging_for(DEFAULT_TAX_MODEL, "never-seen") == 0.0  # nothing seen yet
 
 
-def test_fit_falls_back_to_origin():
-    assert fit_tax_model([(200, 50)]) == {"tax_ratio": 0.25, "fixed_fee": 0.0}
-    assert fit_tax_model([(100, 20), (100, 30)])["fixed_fee"] == 0.0  # same item_total
-    neg = fit_tax_model([(100, 10), (200, 40)])  # line would be 0.3x - 20
-    assert neg["fixed_fee"] == 0.0 and neg["tax_ratio"] == pytest.approx(90 / 500)
-    for bad in ([], [(0, 5)], [(100, -1)]):
+def test_estimate_components_and_small_cart_fee():
+    m = {**FLAT, "gst_rate": 0.05, "platform_fee": 10.0, "packaging": {"r": 5.0},
+         "small_cart_fee": 20.0, "small_cart_below": 150.0, "margin": 0.5}
+    assert estimate_taxes(100, m, "r") == pytest.approx(5 + 10 + 5 + 20)
+    assert estimate_taxes(200, m, "r") == pytest.approx(10 + 10 + 5)  # no small-cart fee
+    assert estimate_to_pay(200, 0, m, "r") == 338.0  # 225 * 1.5 = 337.5 -> 338
+
+
+def test_rank_uses_restaurant_packaging():
+    items = [dish("plain", 100, "4.0", rid="303330"), dish("packed", 100, "4.0", rid=PEHLI)]
+    carts = {c["dish"]: c["est_to_pay"] for c in rank_candidates(items, 500, 1, True, model=MODEL_C)}
+    assert carts == {"plain": 130.0, "packed": 141.0}  # 122.98*1.05=129.13 -> 130; 133.48*1.05=140.15 -> 141
+
+
+REAL_ROWS = [  # data/cart_samples.jsonl as recorded
+    {"item_total": 98.0, "taxes_and_charges": 22.88},
+    {"item_total": 90.0, "taxes_and_charges": 22.48},
+    {"restaurant_id": PEHLI, "item_total": 119.0, "taxes_and_charges": 34.43},
+    {"restaurant_id": "303330", "item_total": 300.0, "taxes_and_charges": 32.98},
+]
+
+
+def test_fit_on_real_rows_is_exact():
+    fit = fit_tax_model(REAL_ROWS)
+    assert fit["platform_fee"] == pytest.approx(17.98)
+    assert fit["packaging"] == pytest.approx({PEHLI: 10.5, "303330": 0.0})
+    m = {**DEFAULT_TAX_MODEL, **fit}
+    for r in REAL_ROWS:
+        assert estimate_taxes(r["item_total"], m, r.get("restaurant_id")) == pytest.approx(r["taxes_and_charges"])
+
+
+def test_fit_without_legacy_rows_uses_lowest_restaurant():
+    rows = [{"restaurant_id": "a", "item_total": 100, "taxes_and_charges": 25},   # resid 20
+            {"restaurant_id": "a", "item_total": 200, "taxes_and_charges": 30},   # resid 20
+            {"restaurant_id": "b", "item_total": 100, "taxes_and_charges": 37}]   # resid 32
+    fit = fit_tax_model(rows)
+    assert fit["platform_fee"] == 20 and fit["packaging"] == {"a": 0.0, "b": 12.0}
+
+
+def test_fit_clamps_packaging_and_rejects_bad_input():
+    rows = [{"item_total": 100, "taxes_and_charges": 25},                       # platform 20
+            {"restaurant_id": "cheap", "item_total": 100, "taxes_and_charges": 23}]  # below baseline
+    assert fit_tax_model(rows)["packaging"] == {"cheap": 0.0}
+    for bad in ([], [{"item_total": 0, "taxes_and_charges": 5}],
+                [{"item_total": 100, "taxes_and_charges": -1}],
+                [{"item_total": 100, "taxes_and_charges": 1}]):  # platform would be negative
         with pytest.raises(ValueError):
             fit_tax_model(bad)
 
 
-def test_load_tax_model_file_handling(tmp_path):
+def test_load_save_tax_model(tmp_path):
     assert load_tax_model(tmp_path / "missing.json") == DEFAULT_TAX_MODEL
-    partial = tmp_path / "partial.json"
-    partial.write_text('{"fixed_fee": 5}')
-    assert load_tax_model(partial) == {**DEFAULT_TAX_MODEL, "fixed_fee": 5.0}
-    bad = tmp_path / "bad.json"
-    bad.write_text('{"margin": -0.1}')
-    with pytest.raises(ValueError):
-        load_tax_model(bad)
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text('{"tax_ratio": 0.27, "fixed_fee": 0, "margin": 0.1}')
+    assert load_tax_model(legacy) == {**DEFAULT_TAX_MODEL, "margin": 0.1}  # old keys ignored
+    p = tmp_path / "m.json"
+    save_tax_model({**MODEL_C, "extra": "dropped"}, p)
+    assert load_tax_model(p) == MODEL_C
+    assert set(json.loads(p.read_text())) == set(DEFAULT_TAX_MODEL)
+    for bad in ({"margin": -0.1}, {"packaging": {"r": -1}}):
+        with pytest.raises(ValueError):
+            save_tax_model(bad, p)
+        (tmp_path / "bad.json").write_text(json.dumps(bad))
+        with pytest.raises(ValueError):
+            load_tax_model(tmp_path / "bad.json")
