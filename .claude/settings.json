@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "deny": [
+      "mcp__swiggy-food__place_food_order",
+      "mcp__swiggy-instamart__checkout",
+      "mcp__swiggy-dineout__book_table"
+    ]
+  }
+}
