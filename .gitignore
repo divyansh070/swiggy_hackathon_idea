@@ -1,1 +1,6 @@
 docs/samples/
+.venv/
+__pycache__/
+.pytest_cache/
+.tokens/
+*.db
