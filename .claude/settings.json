@@ -2,8 +2,22 @@
   "permissions": {
     "deny": [
       "mcp__swiggy-food__place_food_order",
+      "mcp__swiggy-food__get_payment_options",
+      "mcp__swiggy-food__check_payment_status",
+      "mcp__swiggy-food__confirm_order",
+      "mcp__swiggy-food__create_address",
+      "mcp__swiggy-food__delete_address",
       "mcp__swiggy-instamart__checkout",
-      "mcp__swiggy-dineout__book_table"
+      "mcp__swiggy-instamart__get_payment_options",
+      "mcp__swiggy-instamart__check_payment_status",
+      "mcp__swiggy-instamart__confirm_order",
+      "mcp__swiggy-instamart__create_address",
+      "mcp__swiggy-instamart__delete_address",
+      "mcp__swiggy-dineout__book_table",
+      "mcp__swiggy-dineout__create_cart",
+      "mcp__swiggy-dineout__get_payment_options",
+      "mcp__swiggy-dineout__check_payment_status",
+      "mcp__swiggy-dineout__confirm_order"
     ]
   }
 }
