@@ -17,7 +17,7 @@ from . import metrics
 from .budget_engine import fee_breakdown, load_tax_model
 from .ledger import (MAX_TOP_UP, DuplicateName, InsufficientBalance, Ledger, LedgerError, NotFound,
                      PlanExpired)
-from .planner import SAMPLES_PATH, CartNotEmpty, NoFit, plan
+from .planner import SAMPLES_PATH, CartNotEmpty, NoFit, load_samples, plan
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
@@ -147,7 +147,7 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
 
     @app.get("/metrics")
     def get_metrics():
-        return metrics.compute(ledger, fee_model())
+        return metrics.compute(ledger, fee_model(), load_samples(samples_path))
 
     @app.get("/", include_in_schema=False)
     def index():

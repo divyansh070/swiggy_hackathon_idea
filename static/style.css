@@ -53,9 +53,12 @@ legend { font-weight: 600; margin-bottom: 8px; }
 .student .top-line { display: flex; justify-content: space-between; align-items: baseline; }
 .balance { font-size: 1.3rem; font-weight: 800; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.chip { font: inherit; border: 1px solid var(--line); background: var(--card); border-radius: 999px;
+.chip { font: inherit; color: var(--ink); -webkit-appearance: none; appearance: none;
+        border: 1px solid var(--line); background: var(--card); border-radius: 999px;
         padding: 8px 14px; min-height: 40px; cursor: pointer; }
-.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff;
+        font-weight: 700; box-shadow: 0 2px 6px color-mix(in srgb, var(--accent) 35%, transparent); }
+.chip[aria-pressed="true"]::before { content: "✓ "; }
 .chip.amount { font-weight: 700; color: var(--accent); background: var(--accent-soft); border-color: transparent; }
 
 .bill { width: 100%; border-collapse: collapse; margin: 10px 0; }
@@ -89,6 +92,12 @@ legend { font-weight: 600; margin-bottom: 8px; }
 .stat.hero .lbl { color: #fff; opacity: .9; }
 svg.bars { width: 100%; height: auto; display: block; }
 svg.bars .bar { fill: var(--accent); }
+svg.bars .bar.alt { fill: #f4a47c; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: .85rem; color: var(--muted); margin: 6px 0 0; }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px;
+        margin-right: 6px; background: var(--accent); vertical-align: -1px; }
+.legend span.alt::before { background: #f4a47c; }
+.headline { font-size: 1.25rem; font-weight: 800; margin: 0 0 4px; line-height: 1.25; }
 svg.bars text { font: 12px system-ui, sans-serif; fill: var(--ink); }
 svg.bars .axis { stroke: var(--line); }
 
@@ -101,5 +110,5 @@ svg.bars .axis { stroke: var(--line); }
         background: var(--card); border-top: 1px solid var(--line); z-index: 3; }
 .tabs button { font: inherit; font-size: .8rem; border: 0; background: none; color: var(--muted);
                display: grid; place-items: center; gap: 2px; cursor: pointer; }
-.tabs button span { font-size: 1.2rem; line-height: 1; }
+.tabs .icon { width: 24px; height: 24px; }
 .tabs button[aria-current="page"] { color: var(--accent); font-weight: 700; }

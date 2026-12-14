@@ -90,6 +90,10 @@ async function loadStudents() {
 }
 
 function renderWallet() {
+  const total = Math.round(state.students.reduce((t, s) => t + s.balance, 0) * 100) / 100;
+  $("#wallet-total").replaceChildren(
+    h("div", { class: "num" }, rupees(total)),
+    h("div", { class: "lbl" }, `Pooled balance · ${state.students.length} ${state.students.length === 1 ? "friend" : "friends"}`));
   const list = $("#students");
   list.replaceChildren();
   if (!state.students.length) {
@@ -304,17 +308,20 @@ $("#receipt-done").addEventListener("click", () => {
 
 // ---------- insights ----------
 
-function barChart(rows) {
-  // rows: [{label, value}] -> plain SVG bar chart, values labelled on the bars
-  const W = 320, H = 180, pad = { l: 8, r: 8, t: 22, b: 34 };
-  const max = Math.max(...rows.map((r) => r.value), 1);
-  const bw = (W - pad.l - pad.r) / rows.length;
+function barChart(series) {
+  // series: [{name, cls, values: {partySize: rupees}}] -> grouped bars in plain SVG.
+  const sizes = [...new Set(series.flatMap((se) => Object.keys(se.values)))].map(Number).sort((a, b) => a - b);
+  const W = 320, H = 190, pad = { l: 6, r: 6, t: 22, b: 30 };
+  const max = Math.max(1, ...series.flatMap((se) => Object.values(se.values)));
+  const group = (W - pad.l - pad.r) / sizes.length;
+  const bw = (group * 0.7) / series.length;
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   svg.setAttribute("class", "bars");
   svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", "Fees per person by party size: " +
-    rows.map((r) => `${r.label}, ${rupees(r.value)}`).join("; "));
+  svg.setAttribute("aria-label", "Fees per person by party size. " + series.map((se) =>
+    `${se.name}: ` + sizes.filter((n) => n in se.values).map((n) => `${partyLabel(n)} ${rupees(se.values[n])}`).join(", ")
+  ).join(". "));
   const add = (tag, attrs, text) => {
     const el = document.createElementNS(svg.namespaceURI, tag);
     for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
@@ -322,24 +329,34 @@ function barChart(rows) {
     svg.append(el);
   };
   add("line", { class: "axis", x1: pad.l, x2: W - pad.r, y1: H - pad.b, y2: H - pad.b });
-  rows.forEach((r, i) => {
-    const bh = ((H - pad.t - pad.b) * r.value) / max;
-    const x = pad.l + i * bw + bw * 0.2;
-    const y = H - pad.b - bh;
-    add("rect", { class: "bar", x, y, width: bw * 0.6, height: bh, rx: 4 });
-    add("text", { x: x + bw * 0.3, y: y - 6, "text-anchor": "middle" }, rupees(r.value));
-    add("text", { x: x + bw * 0.3, y: H - pad.b + 18, "text-anchor": "middle" }, r.label);
+  sizes.forEach((n, gi) => {
+    const gx = pad.l + gi * group + group * 0.15;
+    series.forEach((se, si) => {
+      if (!(n in se.values)) return;
+      const v = se.values[n];
+      const bh = ((H - pad.t - pad.b) * v) / max;
+      const x = gx + si * bw;
+      add("rect", { class: `bar ${se.cls}`, x, y: H - pad.b - bh, width: bw - 2, height: bh, rx: 4 });
+      add("text", { x: x + bw / 2 - 1, y: H - pad.b - bh - 6, "text-anchor": "middle" }, "₹" + Math.round(v));
+    });
+    add("text", { x: pad.l + gi * group + group / 2, y: H - pad.b + 18, "text-anchor": "middle" }, partyLabel(n));
   });
   return svg;
 }
+
+const partyLabel = (n) => (n === 1 ? "Solo" : `${n} people`);
+const perSize = (obj) => Object.fromEntries(Object.entries(obj).map(([n, v]) => [n, v.avg_fees_per_person]));
 
 async function loadInsights() {
   const body = $("#insights-body");
   body.replaceChildren(h("div", { class: "loading" }, h("span", { class: "spinner", "aria-hidden": "true" }), "Loading…"));
   try {
     const m = await api("/metrics");
-    const sizes = Object.entries(m.avg_fees_per_person_by_party_size)
-      .map(([n, v]) => ({ label: n === "1" ? "Solo" : `${n} people`, value: v.avg_fees_per_person }));
+    const series = [
+      { name: "From real Swiggy bills", cls: "", values: perSize(m.real_bills.by_party_size) },
+      { name: "Meal Credit orders", cls: "alt", values: perSize(m.avg_fees_per_person_by_party_size) },
+    ].filter((se) => Object.keys(se.values).length);
+    const times = m.real_bills.headline_times;
     const pct = (x) => (x == null ? "—" : `${Math.round(x * 100)}%`);
     body.replaceChildren(
       h("div", { class: "stats" },
@@ -350,9 +367,13 @@ async function loadInsights() {
           h("div", { class: "lbl" }, "Redemption rate (spent ÷ topped up)")),
         h("div", { class: "card stat" }, h("div", { class: "num" }, rupees(m.unused_balance)),
           h("div", { class: "lbl" }, "Unused balance"))),
-      h("div", { class: "card" }, h("h3", {}, "Fees per person by party size"),
-        sizes.length ? barChart(sizes) : h("p", { class: "hint" }, "No confirmed meals yet."),
-        h("p", { class: "hint" }, "Fees = everything on the bill beyond the food.")),
+      h("div", { class: "card" },
+        h("p", { class: "headline" }, times ? `Eat together, pay up to ${times}× less in fees` : "Fees per person by party size"),
+        series.length ? barChart(series) : h("p", { class: "hint" }, "No bills yet."),
+        series.length > 0 && h("p", { class: "legend" },
+          series.map((se) => h("span", { class: se.cls }, se.name))),
+        h("p", { class: "hint" }, "Fees per person = everything on the bill beyond the food (GST, platform fee, " +
+          "packaging, delivery), split evenly. Real bills were read from Swiggy; no orders were placed.")),
     );
   } catch (e) {
     body.replaceChildren(h("div", { class: "alert" }, friendly(e)));

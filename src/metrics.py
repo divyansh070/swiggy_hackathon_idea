@@ -1,5 +1,6 @@
 """Business metrics over the ledger, for GET /metrics and the pitch."""
 import json
+import math
 import statistics
 from collections import defaultdict
 
@@ -18,7 +19,32 @@ def pooling_saving(bill: dict, people: int, restaurant_id, model: dict) -> float
     return round(people * solo_each - pooled, 2)
 
 
-def compute(ledger: Ledger, model: dict) -> dict:
+def real_bill_fees(samples: list) -> dict:
+    """Fees per person by party size from real Swiggy bills (data/cart_samples.jsonl).
+
+    Fees = to_pay - item_total (taxes, charges, delivery). Rows logged before `people`
+    existed are skipped. `times_less` compares the solo average with the cheapest party size.
+    """
+    by_size = defaultdict(list)
+    for r in samples:
+        n = r.get("people")
+        if n:
+            by_size[int(n)].append((r["to_pay"] - r["item_total"]) / n)
+    sizes = {n: {"bills": len(v), "avg_fees_per_person": round(statistics.mean(v), 2)}
+             for n, v in sorted(by_size.items())}
+    solo = sizes.get(1, {}).get("avg_fees_per_person")
+    best = min((v["avg_fees_per_person"] for v in sizes.values()), default=None)
+    ratio = round(solo / best, 2) if solo and best and len(sizes) > 1 else None
+    return {
+        "by_party_size": sizes,
+        "times_less": ratio,
+        # whole number for the headline: never claims more than the data shows
+        "headline_times": math.floor(ratio) if ratio and ratio >= 2 else None,
+        "source": "real Swiggy bills (get_food_cart), no orders placed",
+    }
+
+
+def compute(ledger: Ledger, model: dict, samples: list = ()) -> dict:
     students = {s["id"]: s["name"] for s in ledger.rows("students")}
     top_ups = ledger.rows("top_ups")
     splits = ledger.rows("splits")
@@ -61,6 +87,7 @@ def compute(ledger: Ledger, model: dict) -> dict:
         "avg_fees_per_person_by_party_size": {
             n: {"orders": len(v), "avg_fees_per_person": round(statistics.mean(v), 2)}
             for n, v in sorted(fees_by_size.items())},
+        "real_bills": real_bill_fees(samples),
         "fees_saved_by_pooling": {
             "total": round(sum(saved_by_size.values()), 2),
             "by_party_size": {n: round(v, 2) for n, v in sorted(saved_by_size.items())},

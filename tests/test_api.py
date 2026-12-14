@@ -1,4 +1,5 @@
 """M3 tests: ledger + API end to end with a fake Swiggy client. No network, temp DB."""
+import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -267,3 +268,75 @@ def test_plan_expires_after_15_minutes(env):
     clock.t = T0 + timedelta(days=1)
     again = c.post(f"/confirm/{fresh}")
     assert again.status_code == 200 and again.json()["already_confirmed"] is True
+
+
+# --- demo polish: real-bill series, seed, icons -----------------------------------------------
+
+from src import seed_demo  # noqa: E402
+from src.metrics import real_bill_fees  # noqa: E402
+
+REAL = [  # shape of data/cart_samples.jsonl
+    {"item_total": 98.0, "taxes_and_charges": 22.88, "to_pay": 121.0},  # pre-`people` row: skipped
+    {"item_total": 119.0, "taxes_and_charges": 34.43, "to_pay": 153.0, "people": 1},
+    {"item_total": 238.0, "taxes_and_charges": 40.38, "to_pay": 278.0, "people": 2},
+    {"item_total": 357.0, "taxes_and_charges": 46.33, "to_pay": 403.0, "people": 3},
+    {"item_total": 357.0, "taxes_and_charges": 46.33, "to_pay": 403.0, "people": 3},
+    {"item_total": 300.0, "taxes_and_charges": 32.98, "to_pay": 333.0, "people": 4},
+]
+
+
+def test_real_bill_fees_by_party_size():
+    r = real_bill_fees(REAL)
+    assert {n: v["avg_fees_per_person"] for n, v in r["by_party_size"].items()} == \
+        {1: 34.0, 2: 20.0, 3: 15.33, 4: 8.25}
+    assert r["by_party_size"][3]["bills"] == 2
+    assert r["times_less"] == 4.12 and r["headline_times"] == 4  # 34 / 8.25, rounded down
+
+
+def test_real_bill_headline_only_when_data_supports_it():
+    assert real_bill_fees([])["headline_times"] is None
+    assert real_bill_fees(REAL[1:2])["headline_times"] is None  # solo only: nothing to compare
+    no_solo = real_bill_fees(REAL[2:])
+    assert no_solo["times_less"] is None and no_solo["headline_times"] is None
+    small_gap = [{"item_total": 100, "to_pay": 130, "people": 1}, {"item_total": 200, "to_pay": 230, "people": 2}]
+    assert real_bill_fees(small_gap)["headline_times"] == 2  # 30 vs 15: exactly 2x, claimable
+    small_gap[1]["to_pay"] = 232  # 30 vs 16: 1.88x, too small for an "N×" headline
+    assert real_bill_fees(small_gap)["headline_times"] is None
+
+
+def test_metrics_endpoint_includes_real_bills(env, tmp_path):
+    c, *_ = env
+    (tmp_path / "s.jsonl").write_text("".join(json.dumps(r) + "\n" for r in REAL))
+    m = c.get("/metrics").json()
+    assert m["real_bills"]["headline_times"] == 4
+    assert m["real_bills"]["by_party_size"]["4"]["avg_fees_per_person"] == 8.25
+    assert m["avg_fees_per_person_by_party_size"] == {}  # app orders are a separate series
+
+
+def test_seed_demo_wipes_and_seeds(tmp_path):
+    db = tmp_path / "mc.db"
+    old = Ledger(db)
+    x = old.add_student("Old Student")["id"]
+    old.top_up(x, 999)
+    old.save_plan([x], "thali", {"restaurant": {"id": "1", "name": "R"}, "items": [], "fees_per_person": 0,
+                                 "bill": {"item_total": 1, "delivery_charge": 0, "taxes_and_charges": 0, "to_pay": 1}})
+    lines = []
+    seed_demo.main([], db, lines.append)
+    led = Ledger(db)
+    assert [(b["name"], b["balance"]) for b in led.balances()] == \
+        [("Div", 300.0), ("Arpit", 200.0), ("Dhruv", 200.0), ("Jay", 150.0)]
+    assert led.rows("plans") == [] and led.orders() == []
+    assert [t["amount"] for t in led.rows("top_ups")] == [30000, 20000, 20000, 15000]  # paise
+    assert "total  ₹850" in "\n".join(lines)
+
+
+def test_tab_icons_are_svg_and_wallet_shows_total(env):
+    c, *_ = env
+    html = c.get("/").text
+    nav = html[html.index('<nav class="tabs"'):html.index("</nav>")]
+    assert nav.count("<svg") == 3 and 'aria-hidden="true"' in nav
+    for glyph in "◎◍▮":
+        assert glyph not in html
+    assert 'id="wallet-total"' in html
+    js = c.get("/static/app.js").text
+    assert "pay up to ${times}× less in fees" in js and "From real Swiggy bills" in js
