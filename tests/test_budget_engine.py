@@ -7,7 +7,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 from budget_engine import (  # noqa: E402
-    DEFAULT_TAX_MODEL, estimate_taxes, estimate_to_pay, fit_tax_model, load_tax_model,
+    DEFAULT_TAX_MODEL, estimate_taxes, fee_breakdown, estimate_to_pay, fit_tax_model, load_tax_model,
     packaging_for, rank_candidates, save_tax_model, split,
 )
 
@@ -230,3 +230,12 @@ def test_load_save_tax_model(tmp_path):
         (tmp_path / "bad.json").write_text(json.dumps(bad))
         with pytest.raises(ValueError):
             load_tax_model(tmp_path / "bad.json")
+
+
+def test_fee_breakdown_parts_add_up_to_real_lump():
+    bill = {"item_total": 300, "taxes_and_charges": 33.50}
+    fb = fee_breakdown(bill, MODEL_C, "303330")
+    assert (fb["gst"], fb["platform_fee"], fb["packaging"], fb["other"]) == (15.0, 17.98, 0.0, 0.52)
+    assert round(sum(fb[k] for k in ("gst", "platform_fee", "packaging", "small_cart_fee", "other")), 2) == 33.50
+    unknown = fee_breakdown({"item_total": 100, "taxes_and_charges": 20.0}, MODEL_C, "never-seen")
+    assert unknown["packaging"] == 10.5 and unknown["other"] == -13.48  # model overshoots: shown, not hidden

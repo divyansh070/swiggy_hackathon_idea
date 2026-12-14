@@ -67,6 +67,23 @@ def estimate_taxes(item_total: float, model: dict, restaurant_id=None) -> float:
             + packaging_for(model, restaurant_id))
 
 
+def fee_breakdown(bill: dict, model: dict, restaurant_id=None) -> dict:
+    """Split Swiggy's real taxes_and_charges lump into model C's parts (inferred, not Swiggy's).
+
+    `other` is whatever the model doesn't explain (can be negative); the parts always add up
+    to the real taxes_and_charges.
+    """
+    item_total, real = bill["item_total"], bill["taxes_and_charges"]
+    parts = {
+        "gst": round(item_total * model["gst_rate"], 2),
+        "platform_fee": round(model["platform_fee"], 2),
+        "packaging": round(packaging_for(model, restaurant_id), 2),
+        "small_cart_fee": round(model["small_cart_fee"] if item_total < model["small_cart_below"] else 0.0, 2),
+    }
+    parts["other"] = round(real - sum(parts.values()), 2) + 0.0
+    return {**parts, "taxes_and_charges": real, "inferred": True}
+
+
 def fit_tax_model(rows: list, gst_rate: float = DEFAULT_TAX_MODEL["gst_rate"]) -> dict:
     """Fit platform_fee and packaging[restaurant_id] from cart sample rows.
 

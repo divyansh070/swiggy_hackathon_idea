@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#d9480f">
+  <title>Meal Credit</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="top">
+    <span class="logo" aria-hidden="true">MC</span>
+    <h1>Meal Credit</h1>
+  </header>
+
+  <main id="main">
+    <p id="toast" class="toast" role="status" aria-live="polite" hidden></p>
+
+    <!-- Wallet -->
+    <section id="wallet" class="screen" aria-labelledby="wallet-h">
+      <h2 id="wallet-h">Wallet</h2>
+      <p class="hint">Top-ups are simulated: no money moves.</p>
+      <ul id="students" class="cards"></ul>
+      <form id="add-student" class="row">
+        <label for="new-name" class="sr-only">Friend's name</label>
+        <input id="new-name" name="name" placeholder="Add a friend by name" maxlength="80" required autocomplete="off">
+        <button type="submit" class="btn">Add</button>
+      </form>
+    </section>
+
+    <!-- Group meal -->
+    <section id="meal" class="screen" aria-labelledby="meal-h" hidden>
+      <h2 id="meal-h">Group meal</h2>
+      <form id="plan-form">
+        <fieldset>
+          <legend>Who's eating?</legend>
+          <div id="friend-chips" class="chips"></div>
+        </fieldset>
+        <label for="query">Dish</label>
+        <input id="query" name="query" value="thali" maxlength="80" required>
+        <div class="row between">
+          <label class="switch"><input id="veg" type="checkbox" checked> Veg only</label>
+          <span id="pooled" class="hint"></span>
+        </div>
+        <label for="budget">Budget (optional)</label>
+        <input id="budget" type="number" inputmode="decimal" min="1" step="1" placeholder="Default: everyone's balance">
+        <button id="find" type="submit" class="btn wide">Find meal</button>
+      </form>
+      <div id="plan-status" role="status" aria-live="polite"></div>
+      <div id="plan-card"></div>
+    </section>
+
+    <!-- Receipt -->
+    <section id="receipt" class="screen" aria-labelledby="receipt-h" hidden>
+      <h2 id="receipt-h">Receipt</h2>
+      <p class="badge">SIMULATED — no order placed</p>
+      <div id="receipt-body"></div>
+      <button id="receipt-done" type="button" class="btn wide">Done</button>
+    </section>
+
+    <!-- Insights -->
+    <section id="insights" class="screen" aria-labelledby="insights-h" hidden>
+      <h2 id="insights-h">Insights</h2>
+      <div id="insights-body"></div>
+    </section>
+  </main>
+
+  <footer class="foot">Built on Swiggy MCP · demo: no real orders or payments</footer>
+
+  <nav class="tabs" aria-label="Screens">
+    <button type="button" data-tab="wallet" aria-current="page"><span aria-hidden="true">◎</span>Wallet</button>
+    <button type="button" data-tab="meal"><span aria-hidden="true">◍</span>Group meal</button>
+    <button type="button" data-tab="insights"><span aria-hidden="true">▮</span>Insights</button>
+  </nav>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

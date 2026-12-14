@@ -1,5 +1,6 @@
 """M3 tests: ledger + API end to end with a fake Swiggy client. No network, temp DB."""
 from contextlib import asynccontextmanager
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -97,7 +98,8 @@ def test_shortfall_blocks_confirm_until_topped_up(env):
     assert chk["shortfall"] == {str(rich): 0.0, str(poor): 72.0} and chk["total_shortfall"] == 72.0
 
     r = c.post(f"/confirm/{p['plan_id']}")
-    assert r.status_code == 409 and r.json()["detail"]["check_budget"]["shortfall"][str(poor)] == 72.0
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "shortfall"
+    assert r.json()["detail"]["check_budget"]["shortfall"][str(poor)] == 72.0
     assert balances(c) == {rich: 200, poor: 10} and c.get("/orders").json() == []  # nothing debited
 
     c.post("/topup", json={"student_id": poor, "amount": 72})
@@ -131,7 +133,7 @@ def test_input_errors(env):
     assert c.post("/confirm/12345").status_code == 404
     broke = student(c, "Broke")
     r = c.post("/plan", json={"members": [broke], "query": "thali"})
-    assert r.status_code == 400 and "top up" in r.json()["detail"]
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "no_balance"
     assert fake.calls == []  # none of these reached Swiggy
 
 
@@ -139,11 +141,12 @@ def test_plan_no_fit_and_busy_cart(env, tmp_path):
     c, fake, _, ledger = env
     a = student(c, "A", 50)
     r = c.post("/plan", json={"members": [a], "query": "thali", "veg": True})
-    assert r.status_code == 422 and ledger.rows("plans") == []
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "no_fit" and ledger.rows("plans") == []
     fake.cart = [{"menu_item_id": 1, "quantity": 1}]  # someone's real cart
     a2 = student(c, "B", 500)
     r = c.post("/plan", json={"members": [a2], "query": "thali", "veg": True})
-    assert r.status_code == 409 and "flush_food_cart" not in fake.calls
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "cart_not_empty"
+    assert "flush_food_cart" not in fake.calls
 
 
 # --- metrics ------------------------------------------------------------------------------
@@ -197,3 +200,70 @@ def test_concurrent_confirms_debit_once(tmp_path):
     assert len({o["order_id"] for o in outs}) == 1
     assert sum(not o["already_confirmed"] for o in outs) == 1
     assert {x["id"]: x["balance"] for x in led.balances()} == {a: 18.0, b: 18.0}
+
+
+# --- M4: web app, names, plan card data, expiry -------------------------------------------
+
+def test_web_app_is_served(env):
+    c, *_ = env
+    r = c.get("/")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
+    html = r.text
+    assert "<title>Meal Credit</title>" in html
+    assert "Built on Swiggy MCP · demo: no real orders or payments" in html
+    for tab in ("Wallet", "Group meal", "Insights"):
+        assert tab in html
+    for asset, kind in (("/static/app.js", "javascript"), ("/static/style.css", "text/css")):
+        r = c.get(asset)
+        assert r.status_code == 200 and kind in r.headers["content-type"]
+
+
+def test_ui_never_injects_html():
+    js = (Path(__file__).resolve().parent.parent / "static" / "app.js").read_text()
+    assert "innerHTML" not in js and "insertAdjacentHTML" not in js and "document.write" not in js
+
+
+def test_student_by_name_and_unique_names(env):
+    c, *_ = env
+    a = student(c, "Asha", 120)
+    r = c.get("/students/by-name", params={"name": "  asha "})
+    assert r.status_code == 200 and r.json() == {"id": a, "name": "Asha", "balance": 120.0, "weekly_budget": 0.0}
+    r = c.get("/students/by-name", params={"name": "nobody"})
+    assert r.status_code == 404 and r.json()["detail"]["code"] == "not_found"
+    r = c.post("/students", json={"name": "ASHA "})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "duplicate_name"
+    assert [s["name"] for s in c.get("/balances").json()] == ["Asha"]
+
+
+def test_plan_card_data(env):
+    c, *_ = env
+    a, b, d = student(c, "Asha", 200), student(c, "Bilal", 200), student(c, "Chen", 40)
+    p = c.post("/plan", json={"members": [a, b, d], "query": "thali", "veg": True, "budget": 600}).json()
+    assert [(m["name"], m["share"], m["balance_after"], m["shortfall"]) for m in p["members"]] == [
+        ("Asha", 54.68, 145.32, 0.0), ("Bilal", 54.66, 145.34, 0.0), ("Chen", 54.66, -14.66, 14.66)]
+    fb = p["fee_breakdown"]
+    assert (fb["gst"], fb["platform_fee"], fb["packaging"]) == (6.45, 17.98, 10.5)  # Pehli Rasoi, ₹129 food
+    assert fb["other"] == 0.0 and fb["inferred"] is True
+    assert round(fb["gst"] + fb["platform_fee"] + fb["packaging"] + fb["small_cart_fee"] + fb["other"], 2) \
+        == p["bill"]["taxes_and_charges"]
+    assert p["saving_per_person"] == 18.96  # 56.89 saved by 3 people (see test_metrics)
+    assert p["expires_at"] == "2026-12-14T12:15:00+00:00"
+    solo = c.post("/plan", json={"members": [a], "query": "thali", "veg": True}).json()
+    assert solo["saving_per_person"] == 0.0
+
+
+def test_plan_expires_after_15_minutes(env):
+    c, _, clock, ledger = env
+    a = student(c, "Asha", 500)
+    fresh = c.post("/plan", json={"members": [a], "query": "thali", "veg": True}).json()["plan_id"]
+    stale = c.post("/plan", json={"members": [a], "query": "thali", "veg": True}).json()["plan_id"]
+    clock.t = T0 + timedelta(minutes=15)  # exactly 15 minutes: still fine
+    assert c.post(f"/confirm/{fresh}").status_code == 200
+    clock.t = T0 + timedelta(minutes=15, seconds=1)
+    r = c.post(f"/confirm/{stale}")
+    assert r.status_code == 410 and r.json()["detail"]["code"] == "plan_expired"
+    assert balances(c) == {a: 336.0} and len(ledger.rows("orders")) == 1  # only the fresh one debited
+    # an order that was confirmed in time stays retrievable by re-confirming, however late
+    clock.t = T0 + timedelta(days=1)
+    again = c.post(f"/confirm/{fresh}")
+    assert again.status_code == 200 and again.json()["already_confirmed"] is True

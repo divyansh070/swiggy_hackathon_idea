@@ -1,6 +1,7 @@
 """Meal Credit API. Budget envelopes + group carts on Swiggy MCP. Never orders, never pays.
 
 uvicorn src.api:create_app --factory --workers 1
+Web app at /, JSON API alongside it. Errors are {"detail": {"code": ..., "message": ...}}.
 """
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -8,12 +9,22 @@ from typing import Literal
 
 import anyio
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import metrics
-from .budget_engine import load_tax_model
-from .ledger import MAX_TOP_UP, InsufficientBalance, Ledger, LedgerError, NotFound
+from .budget_engine import fee_breakdown, load_tax_model
+from .ledger import (MAX_TOP_UP, DuplicateName, InsufficientBalance, Ledger, LedgerError, NotFound,
+                     PlanExpired)
 from .planner import SAMPLES_PATH, CartNotEmpty, NoFit, plan
+
+STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+
+
+def fail(status: int, code: str, message: str, **extra):
+    """Errors carry a stable code so the UI can pick a friendly message."""
+    raise HTTPException(status, {"code": code, "message": message, **extra})
 
 
 class StudentIn(BaseModel):
@@ -56,11 +67,15 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
         try:
             return fn(*args)
         except NotFound as e:
-            raise HTTPException(404, str(e))
+            fail(404, "not_found", str(e))
+        except DuplicateName as e:
+            fail(409, "duplicate_name", str(e))
         except InsufficientBalance as e:
-            raise HTTPException(409, {"error": str(e), "check_budget": e.check})
+            fail(409, "shortfall", str(e), check_budget=e.check)
+        except PlanExpired as e:
+            fail(410, "plan_expired", str(e))
         except LedgerError as e:
-            raise HTTPException(400, str(e))
+            fail(400, "bad_request", str(e))
 
     @app.post("/students", status_code=201)
     def add_student(body: StudentIn):
@@ -74,25 +89,31 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
     def balances():
         return ledger.balances()
 
+    @app.get("/students/by-name")
+    def student_by_name(name: str):
+        return ledger_call(ledger.student_by_name, name)
+
     @app.post("/plan")
     async def make_plan(body: PlanIn):
         pooled = ledger_call(ledger.pooled_balance, body.members)
         budget = body.budget if body.budget is not None else pooled
         if budget <= 0:
-            raise HTTPException(400, "members have no balance: top up first, or pass a budget")
+            fail(400, "no_balance", "members have no balance: top up first, or pass a budget")
         async with cart_lock:
             try:
                 async with client_factory() as client:
                     result = await plan(client, body.query, len(body.members), budget, body.veg,
                                         body.sort, body.address_index, samples_path=samples_path)
             except NoFit as e:
-                raise HTTPException(422, str(e))
+                fail(422, "no_fit", str(e))
             except CartNotEmpty as e:
-                raise HTTPException(409, str(e))
+                fail(409, "cart_not_empty", str(e))
             except ValueError as e:
-                raise HTTPException(400, str(e))
+                fail(400, "bad_request", str(e))
         saved = ledger_call(ledger.save_plan, body.members, body.query, result)
         check = saved["check_budget"]
+        model, n, rid = fee_model(), len(body.members), result["restaurant"]["id"]
+        names = {s["id"]: s["name"] for s in ledger.balances()}
         return {
             "plan_id": saved["plan_id"],
             "budget": budget,
@@ -104,6 +125,15 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
             "estimate": result["estimate"],
             "split": check["shares"],  # by student id; leftover paise to the first member
             "check_budget": check,
+            "members": [
+                {"id": m, "name": names[m], "share": check["shares"][m], "balance": check["balances"][m],
+                 "balance_after": round(check["balances"][m] - check["shares"][m], 2),
+                 "shortfall": check["shortfall"][m]}
+                for m in body.members],
+            "fee_breakdown": fee_breakdown(result["bill"], model, rid),
+            "saving_per_person": round(metrics.pooling_saving(result["bill"], n, rid, model) / n, 2)
+            if n > 1 else 0.0,
+            "expires_at": saved["expires_at"],
             "order_placed": False,
         }
 
@@ -119,5 +149,10 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
     def get_metrics():
         return metrics.compute(ledger, fee_model())
 
+    @app.get("/", include_in_schema=False)
+    def index():
+        return FileResponse(STATIC_DIR / "index.html")
+
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app
 

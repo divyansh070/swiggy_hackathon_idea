@@ -7,19 +7,21 @@ integer paise; the API speaks rupees.
 import json
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .budget_engine import split
 
 DB_PATH = Path(__file__).resolve().parent.parent / "data" / "meal_credit.db"
 MAX_TOP_UP = 10_000  # ₹ per top-up; simulated money, the cap just stops typos
+PLAN_TTL = timedelta(minutes=15)  # a Swiggy price is only trusted this long
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS students (
     id   INTEGER PRIMARY KEY,
     name TEXT NOT NULL CHECK (length(trim(name)) > 0)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS students_name_unique ON students (lower(trim(name)));
 CREATE TABLE IF NOT EXISTS envelopes (
     student_id    INTEGER PRIMARY KEY REFERENCES students(id),
     balance       INTEGER NOT NULL DEFAULT 0 CHECK (balance >= 0),        -- paise
@@ -58,6 +60,14 @@ class LedgerError(ValueError):
 
 
 class NotFound(LedgerError):
+    pass
+
+
+class DuplicateName(LedgerError):
+    pass
+
+
+class PlanExpired(LedgerError):
     pass
 
 
@@ -120,6 +130,8 @@ class Ledger:
         if weekly_budget < 0:
             raise LedgerError("weekly_budget must be >= 0")
         with self._tx(write_lock=True) as db:
+            if db.execute("SELECT 1 FROM students WHERE lower(trim(name)) = lower(?)", (name.strip(),)).fetchone():
+                raise DuplicateName(f"a student called {name.strip()!r} already exists")
             sid = db.execute("INSERT INTO students (name) VALUES (?)", (name.strip(),)).lastrowid
             db.execute("INSERT INTO envelopes (student_id, weekly_budget) VALUES (?, ?)",
                        (sid, to_paise(weekly_budget)))
@@ -136,6 +148,13 @@ class Ledger:
                        (student_id, paise, self._ts()))
             db.execute("UPDATE envelopes SET balance = balance + ? WHERE student_id = ?", (paise, student_id))
         return self.balance(student_id)
+
+    def student_by_name(self, name: str) -> dict:
+        """Case-insensitive exact match (names are unique that way)."""
+        found = [b for b in self.balances() if b["name"].lower() == name.strip().lower()]
+        if not found:
+            raise NotFound(f"no student called {name.strip()!r}")
+        return found[0]
 
     def balance(self, student_id: int) -> dict:
         return next(b for b in self.balances() if b["id"] == student_id)
@@ -203,13 +222,15 @@ class Ledger:
             pid = db.execute("INSERT INTO plans (members, query, bill, ts) VALUES (?, ?, ?, ?)",
                              (json.dumps(members), query, json.dumps(bill), self._ts())).lastrowid
             check = self._check(members, shares, self._balances_paise(db, members))
-        return {"plan_id": pid, "check_budget": check}
+        expires = (self.now() + PLAN_TTL).isoformat(timespec="seconds")
+        return {"plan_id": pid, "check_budget": check, "expires_at": expires}
 
     def confirm(self, plan_id: int) -> dict:
         """Debit each member's frozen share and record a SIMULATED order. Never calls Swiggy.
 
         Idempotent: confirming an already-confirmed plan returns the same order, no new debit.
-        Raises InsufficientBalance (nothing debited) if any member is short right now.
+        Raises PlanExpired after PLAN_TTL (the price may have moved: plan again), and
+        InsufficientBalance (nothing debited) if any member is short right now.
         """
         with self._tx(write_lock=True) as db:
             plan = db.execute("SELECT * FROM plans WHERE id = ?", (plan_id,)).fetchone()
@@ -218,6 +239,9 @@ class Ledger:
             existing = db.execute("SELECT id FROM orders WHERE plan_id = ?", (plan_id,)).fetchone()
             if existing:
                 return {**self._order(db, existing["id"]), "already_confirmed": True}
+            if self.now() - datetime.fromisoformat(plan["ts"]) > PLAN_TTL:
+                raise PlanExpired(f"plan {plan_id} is older than {PLAN_TTL.seconds // 60} minutes; "
+                                  "refresh the price")
             members = json.loads(plan["members"])
             shares = {int(m): p for m, p in json.loads(plan["bill"])["shares_paise"].items()}
             check = self._check(members, shares, self._balances_paise(db, members))
