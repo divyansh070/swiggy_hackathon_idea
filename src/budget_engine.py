@@ -27,6 +27,15 @@ def load_tax_model(path: Path = TAX_MODEL_PATH) -> dict:
     return model
 
 
+def save_tax_model(model: dict, path: Path = TAX_MODEL_PATH) -> None:
+    """Write tax_ratio, fixed_fee, margin to JSON (validated the same way load does)."""
+    clean = {k: float(model[k]) for k in DEFAULT_TAX_MODEL}
+    if any(v < 0 for v in clean.values()):
+        raise ValueError(f"tax model values must be >= 0: {clean}")
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text(json.dumps(clean, indent=2) + "\n")
+
+
 def fit_tax_model(cart_samples: list) -> dict:
     """Least-squares fit of taxes = tax_ratio * item_total + fixed_fee.
 
