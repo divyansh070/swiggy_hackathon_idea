@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .budget_engine import (NUMERIC_KEYS, TAX_MODEL_PATH, estimate_taxes, fit_tax_model,
                             load_tax_model, save_tax_model)
-from .plan_meal import SAMPLES_PATH, load_samples
+from .planner import SAMPLES_PATH, load_samples
 
 
 def refit(rows: list, old: dict) -> dict:

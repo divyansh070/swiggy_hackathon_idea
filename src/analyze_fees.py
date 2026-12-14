@@ -9,7 +9,7 @@ import statistics
 from pathlib import Path
 
 from .budget_engine import DEFAULT_TAX_MODEL, estimate_taxes, fit_tax_model, packaging_for
-from .plan_meal import SAMPLES_PATH, load_samples
+from .planner import SAMPLES_PATH, load_samples
 
 
 def components_table(rows: list, model: dict) -> list:

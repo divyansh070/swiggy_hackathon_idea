@@ -1,0 +1,152 @@
+"""Plan a group meal within budget against Swiggy's real bill. Never orders; always empties the cart.
+
+plan(client, ...) works with any client that has `async call(tool, **args) -> dict`
+(src.swiggy_client.SwiggyFood, or a fake in tests).
+"""
+import json
+from datetime import datetime
+from pathlib import Path
+
+from .budget_engine import estimate_to_pay, load_tax_model, rank_candidates, split
+
+ROOT = Path(__file__).resolve().parent.parent
+SAMPLES_PATH = ROOT / "data" / "cart_samples.jsonl"
+DUMP_DIR = ROOT / "docs" / "samples"  # gitignored: raw carts carry names and addresses
+MAX_ATTEMPTS = 3
+MAX_SEARCH_PAGES = 3
+
+
+class CartNotEmpty(RuntimeError):
+    """The user's Swiggy cart already has items; we won't touch (or flush) it."""
+
+
+class NoFit(RuntimeError):
+    """No candidate's real bill fit the budget."""
+
+
+def fees_per_person(pricing: dict, people: int) -> float:
+    """Everything on top of the food (delivery, taxes, fees), per head."""
+    return round((pricing["to_pay"] - pricing["item_total"]) / people, 2)
+
+
+def record_sample(pricing: dict, people: int, restaurant_id, path: Path = SAMPLES_PATH) -> dict:
+    """Append the bill numbers for refit_tax. Only ID kept: the restaurant's (public)."""
+    row = {
+        "restaurant_id": str(restaurant_id),
+        "item_total": float(pricing["item_total"]),
+        "delivery": float(pricing.get("delivery_charge", 0)),
+        "taxes_and_charges": float(pricing["taxes_and_charges"]),
+        "to_pay": float(pricing["to_pay"]),
+        "people": people,
+        "fees_per_person": fees_per_person(pricing, people),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as f:
+        f.write(json.dumps(row) + "\n")
+    return row
+
+
+def load_samples(path: Path = SAMPLES_PATH) -> list:
+    """Rows of cart_samples.jsonl; [] if the file doesn't exist yet."""
+    if not Path(path).exists():
+        return []
+    return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+
+
+def dump_cart(raw: dict, dump_dir: Path, stamp: str, attempt: int) -> Path:
+    """Write get_food_cart's raw structured content, one file per bill read."""
+    dump_dir.mkdir(parents=True, exist_ok=True)
+    path = dump_dir / f"cart_{stamp}_{attempt}.json"
+    path.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n")
+    return path
+
+
+async def _search(client, query, address_id, veg):
+    items, offset = [], 0
+    for _ in range(MAX_SEARCH_PAGES):
+        args = {"query": query, "addressId": address_id, "offset": offset}
+        if veg:
+            args["vegFilter"] = 1
+        page = await client.call("search_menu", **args)
+        items += page.get("items", [])
+        if not page.get("hasMore"):
+            break
+        offset = page["nextOffset"]
+    return items
+
+
+async def plan(client, query: str, people: int, budget: float, veg: bool, sort: str = "value",
+               address_index: int = 0, *, samples_path: Path = SAMPLES_PATH,
+               dump_dir: Path | None = None, log=lambda msg: None) -> dict:
+    """Find the best cart whose REAL to_pay fits the budget.
+
+    Returns {restaurant, items, bill, fees_per_person, split, estimate, people, query, address}.
+    Raises NoFit if nothing fits, CartNotEmpty if the user's cart already has items,
+    ValueError on bad input. The Swiggy cart is always flushed once we've touched it.
+    dump_dir: if set, every get_food_cart bill read is also saved there raw.
+    """
+    if people < 1 or budget <= 0:
+        raise ValueError("people must be >= 1 and budget > 0")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    addresses = (await client.call("get_addresses"))["addresses"]
+    if not 0 <= address_index < len(addresses):
+        raise ValueError(f"address_index must be 0..{len(addresses) - 1}")
+    addr = addresses[address_index]
+    address_id = addr["id"]
+    log(f"Delivering to saved address #{address_index} ({addr.get('addressTag', '?')})")
+
+    model = load_tax_model()
+    items = await _search(client, query, address_id, veg)
+    carts = rank_candidates(items, budget, people, veg, sort_by=sort, model=model)
+    log(f"{len(items)} dishes found, {len(carts)} restaurants fit ₹{budget:g} on estimate")
+    if not carts:
+        raise NoFit(f"no {query!r} cart for {people} is estimated under ₹{budget:g}")
+
+    # The flush below would also wipe a cart the user built themselves: refuse instead.
+    existing = await client.call("get_food_cart", addressId=address_id)
+    if (existing.get("data") or {}).get("items"):
+        raise CartNotEmpty("The Swiggy cart already has items. Empty it in the app, then retry.")
+
+    try:
+        for attempt, cart in enumerate(carts[:MAX_ATTEMPTS], 1):
+            rid, name = cart["restaurant_id"], cart["restaurant_name"]
+            menu = await client.call("get_restaurant_menu", restaurantId=rid, addressId=address_id, pageSize=1)
+            if not menu["restaurant"].get("isOpen"):
+                log(f"- {name}: closed, skipping")
+                continue
+            await client.call("update_food_cart", restaurantId=rid, restaurantName=name,
+                              cartItems=cart["cartItems"], addressId=address_id)
+            raw = await client.call("get_food_cart", addressId=address_id, restaurantName=name)
+            if dump_dir is not None:
+                log(f"- raw cart saved to {dump_cart(raw, dump_dir, stamp, attempt)}")
+            data = raw["data"]
+            want = {str(i["menu_item_id"]): i["quantity"] for i in cart["cartItems"]}
+            got = {str(i["menu_item_id"]): i["quantity"] for i in (data or {}).get("items", [])}
+            if not data or got != want:
+                log(f"- {name}: cart didn't match what we added ({got}), skipping")
+                continue
+            p = data["pricing"]
+            record_sample(p, people, rid, samples_path)
+            if p["to_pay"] > budget:
+                log(f"- {name}: real bill ₹{p['to_pay']} is over ₹{budget:g}, trying next")
+                continue
+            bill = {k: p.get(k, 0) for k in ("item_total", "delivery_charge", "taxes_and_charges", "to_pay")}
+            return {
+                "restaurant": {"id": str(rid), "name": name},
+                "items": [{**i, "name": cart["dish"]} for i in cart["cartItems"]],
+                "bill": bill,
+                "fees_per_person": fees_per_person(p, people),
+                "split": split(p["to_pay"], [f"Person {i + 1}" for i in range(people)]),
+                "estimate": {
+                    "ranking": cart["est_to_pay"],
+                    "assumed_delivery": model["assumed_delivery"],
+                    "with_real_delivery": estimate_to_pay(p["item_total"], p.get("delivery_charge", 0), model, rid),
+                },
+                "people": people,
+                "query": query,
+                "address": {"index": address_index, "tag": addr.get("addressTag")},
+            }
+        raise NoFit(f"no cart under ₹{budget:g} in the top {MAX_ATTEMPTS} candidates")
+    finally:
+        await client.call("flush_food_cart")
+        log("Cart emptied (no order placed).")

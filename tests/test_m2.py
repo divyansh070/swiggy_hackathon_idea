@@ -8,23 +8,16 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from src import analyze_fees, plan_meal, refit_tax  # noqa: E402
+from fake_swiggy import MODEL_C, FakeSwiggy  # noqa: E402
+from src import analyze_fees, plan_meal, planner, refit_tax  # noqa: E402
 from src.budget_engine import DEFAULT_TAX_MODEL, load_tax_model, save_tax_model  # noqa: E402
 from src.swiggy_client import ALLOWED_TOOLS, SwiggyFood, ToolNotAllowed, check_allowed  # noqa: E402
-
-SAMPLES = ROOT / "docs" / "samples_masked"
-ADDRESSES = json.loads((SAMPLES / "01_get_addresses.json").read_text())
-SEARCH = json.loads((SAMPLES / "02_search_menu_veg_thali.json").read_text())
-SEARCH = {**SEARCH, "hasMore": False}
-CART = json.loads((SAMPLES / "05_get_food_cart.json").read_text())
-EMPTY_CART = json.loads((SAMPLES / "03b_get_food_cart_empty.json").read_text())
-MODEL_C = {**DEFAULT_TAX_MODEL, "platform_fee": 17.98, "packaging": {"1417272": 10.5, "303330": 0.0}}
 
 
 @pytest.fixture(autouse=True)
 def pinned_model(monkeypatch):
-    """plan_meal reads data/tax_model.json; pin model C so a refit doesn't move these tests."""
-    monkeypatch.setattr(plan_meal, "load_tax_model", lambda: dict(MODEL_C))
+    """planner reads data/tax_model.json; pin model C so a refit doesn't move these tests."""
+    monkeypatch.setattr(planner, "load_tax_model", lambda: dict(MODEL_C))
 
 
 # --- allowlist -------------------------------------------------------------------------
@@ -66,53 +59,25 @@ def test_allowed_tool_returns_structured_content():
     assert sw.session.seen == ("get_food_cart", {"addressId": "addr_demo_1"})
 
 
-# --- plan_meal with a fake client -----------------------------------------------------------
-
-class FakeSwiggy:
-    def __init__(self, to_pay=164, existing_cart=False, closed=(), fail_on=None):
-        self.calls, self.to_pay, self.closed, self.fail_on = [], to_pay, set(closed), fail_on
-        self.cart = CART["data"]["items"] if existing_cart else None
-        self.added = None
-
-    async def call(self, name, **kw):
-        check_allowed(name)  # plan must only use allowlisted tools
-        self.calls.append(name)
-        if name == self.fail_on:
-            raise RuntimeError("boom")
-        if name == "get_addresses":
-            return ADDRESSES
-        if name == "search_menu":
-            return SEARCH
-        if name == "get_restaurant_menu":
-            return {"restaurant": {"isOpen": kw["restaurantId"] not in self.closed}}
-        if name == "update_food_cart":
-            self.added = kw["cartItems"]
-            return {"statusMessage": "CART_UPDATED_SUCCESSFULLY"}
-        if name == "get_food_cart":
-            if self.added is None and self.cart is None:
-                return EMPTY_CART
-            items = self.cart if self.added is None else [
-                {"menu_item_id": int(i["menu_item_id"]), "quantity": i["quantity"]} for i in self.added]
-            pricing = {**CART["data"]["pricing"], "to_pay": self.to_pay}
-            return {"data": {"items": items, "pricing": pricing}}
-        if name == "flush_food_cart":
-            self.added = None
-            return {"statusMessage": "CART_DELETED_SUCCESSFULLY"}
-        raise AssertionError(name)
-
+# --- planner with a fake client -----------------------------------------------------------
 
 def run_plan(sw, tmp_path, **kw):
     args = dict(query="thali", people=1, budget=400, veg=True)
     args.update(kw)
     lines = []
-    result = anyio.run(lambda: plan_meal.plan(sw, samples_path=tmp_path / "s.jsonl", out=lines.append, **args))
+    result = anyio.run(lambda: planner.plan(sw, samples_path=tmp_path / "s.jsonl", log=lines.append, **args))
+    lines += plan_meal.format_plan(result, args["budget"])  # what the CLI prints
     return result, lines
 
 
 def test_plan_happy_path_reads_bill_records_sample_and_flushes(tmp_path):
     sw = FakeSwiggy()
     result, lines = run_plan(sw, tmp_path)
-    assert result["dish"] == "Normal thali" and result["pricing"]["to_pay"] == 164
+    assert result["items"] == [{"menu_item_id": "206596620", "quantity": 1, "name": "Normal thali"}]
+    assert result["restaurant"] == {"id": "1417272", "name": "Pehli Rasoi"}
+    assert result["bill"] == {"item_total": 129, "delivery_charge": 0, "taxes_and_charges": 34.93, "to_pay": 164}
+    assert result["fees_per_person"] == 35.0 and result["split"] == {"Person 1": 164.0}
+    assert result["estimate"] == {"ranking": 162.0, "assumed_delivery": 0.0, "with_real_delivery": 173.0}
     assert sw.calls == ["get_addresses", "search_menu", "get_food_cart", "get_restaurant_menu",
                         "update_food_cart", "get_food_cart", "flush_food_cart"]
     rows = [json.loads(x) for x in (tmp_path / "s.jsonl").read_text().splitlines()]
@@ -135,8 +100,9 @@ def test_plan_fees_per_person_for_a_group(tmp_path):
 def test_dump_cart_writes_raw_structured_content(tmp_path):
     sw = FakeSwiggy(to_pay=99_999)  # over budget: every attempt's bill gets dumped
     lines = []
-    anyio.run(lambda: plan_meal.plan(sw, "thali", 1, 10_000, True, samples_path=tmp_path / "s.jsonl",
-                                     out=lines.append, dump_dir=tmp_path / "dumps"))
+    with pytest.raises(planner.NoFit):
+        anyio.run(lambda: planner.plan(sw, "thali", 1, 10_000, True, samples_path=tmp_path / "s.jsonl",
+                                       log=lines.append, dump_dir=tmp_path / "dumps"))
     files = sorted((tmp_path / "dumps").glob("cart_*_*.json"))
     assert len(files) == 3
     raw = json.loads(files[0].read_text())
@@ -145,14 +111,14 @@ def test_dump_cart_writes_raw_structured_content(tmp_path):
 
 def test_dump_dir_default_is_gitignored():
     import subprocess
-    probe = plan_meal.DUMP_DIR / "cart_20261214-120000_1.json"
+    probe = planner.DUMP_DIR / "cart_20261214-120000_1.json"
     assert subprocess.run(["git", "check-ignore", "-q", str(probe)], cwd=ROOT).returncode == 0
 
 
 def test_plan_over_budget_tries_at_most_three_then_flushes(tmp_path):
     sw = FakeSwiggy(to_pay=99_999)
-    result, lines = run_plan(sw, tmp_path, budget=10_000)
-    assert result is None
+    with pytest.raises(planner.NoFit):
+        run_plan(sw, tmp_path, budget=10_000)
     assert sw.calls.count("update_food_cart") == 3
     assert sw.calls[-1] == "flush_food_cart" and sw.calls.count("flush_food_cart") == 1
     assert len((tmp_path / "s.jsonl").read_text().splitlines()) == 3
@@ -161,12 +127,12 @@ def test_plan_over_budget_tries_at_most_three_then_flushes(tmp_path):
 def test_plan_skips_closed_restaurant(tmp_path):
     sw = FakeSwiggy(closed={"1417272"})  # Pehli Rasoi closed -> Eco Thali next
     result, _ = run_plan(sw, tmp_path)
-    assert result["dish"] == "Eco Thali"
+    assert result["items"][0]["name"] == "Eco Thali"
 
 
 def test_plan_refuses_to_touch_existing_cart(tmp_path):
     sw = FakeSwiggy(existing_cart=True)
-    with pytest.raises(plan_meal.CartNotEmpty):
+    with pytest.raises(planner.CartNotEmpty):
         run_plan(sw, tmp_path)
     assert "update_food_cart" not in sw.calls and "flush_food_cart" not in sw.calls
 
@@ -181,6 +147,13 @@ def test_plan_flushes_even_when_a_call_fails(tmp_path):
 def test_plan_bad_address_index(tmp_path):
     with pytest.raises(ValueError):
         run_plan(FakeSwiggy(), tmp_path, address_index=9)
+
+
+def test_plan_nothing_estimated_to_fit_touches_no_cart(tmp_path):
+    sw = FakeSwiggy()
+    with pytest.raises(planner.NoFit):
+        run_plan(sw, tmp_path, budget=50)
+    assert sw.calls == ["get_addresses", "search_menu"]
 
 
 # --- refit_tax / save_tax_model ----------------------------------------------------------
