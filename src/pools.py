@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS pools (
     slot          TEXT NOT NULL,
     created_at    TEXT NOT NULL,
     closes_at     TEXT NOT NULL,
-    resolution    TEXT,             -- pay_split_fee | roll | cancel
+    resolution    TEXT,             -- pay_split_fee | roll | cancel (underfilled) | anchor_cancel
     rolled_to     TEXT,             -- code of the pool this one rolled into
     invites       TEXT NOT NULL DEFAULT '[]',  -- Captain's other picks, JSON
     live          TEXT,             -- last live Swiggy bill seen for this pool, JSON
@@ -248,8 +248,9 @@ class PoolBook:
                 raise PoolError("only the anchor can cancel")
             if p["status"] not in ("OPEN", "EXPIRED_UNDERFILLED", "LOCKED"):
                 raise PoolClosed(f"pool {p['code']} is {p['status']}")
-            db.execute("UPDATE pools SET status = 'CANCELLED', resolution = COALESCE(resolution, 'cancel') "
-                       "WHERE id = ?", (p["id"],))
+            # 'cancel' = the underfilled-timer choice (a KPI guardrail); 'anchor_cancel' = cancelled any other time
+            why = "cancel" if p["status"] == "EXPIRED_UNDERFILLED" else "anchor_cancel"
+            db.execute("UPDATE pools SET status = 'CANCELLED', resolution = ? WHERE id = ?", (why, p["id"]))
             return self._view(db, self._row(db, code))
 
     def resolve(self, code: str, by: int, choice: str, *, window: timedelta, next_slot: str) -> dict:

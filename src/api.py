@@ -3,6 +3,7 @@
 uvicorn src.api:create_app --factory --workers 1
 Web app at /, JSON API alongside it. Errors are {"detail": {"code": ..., "message": ...}}.
 """
+import json
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -12,7 +13,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import anyio
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -600,6 +601,35 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
     @app.get("/metrics")
     def get_metrics():
         return metrics.compute(ledger, fee_model(), load_samples(samples_path))
+
+    @app.get("/insights")
+    def insights():
+        """Deck KPIs from app data, solo-vs-pool from REAL Swiggy bills, live coupon savings, and the
+        unit-economics example (defaults from config reproduce the deck)."""
+        pol, samples = policy(), load_samples(samples_path)
+        seen = [json.loads(p["bill"]).get("coupon") for p in ledger.rows("plans")]
+        seen += [json.loads(p["live"]).get("coupon") for p in book.rows() if p["live"]]
+        coupons = [c for c in seen if c]
+        ue = pol["unit_economics"]
+        return {
+            "kpis": metrics.pool_kpis(book.rows(), book.member_rows(), ledger.rows("pocket_topups"),
+                                      len(ledger.rows("students"))),
+            "real_bills": metrics.real_bill_fees(samples),
+            "worked_example": metrics.worked_example(samples),
+            "coupons": {"live_carts_checked": len(seen), "applied": len(coupons),
+                        "total_discount": round(sum(c["discount"] for c in coupons), 2),
+                        "source": "Live from Swiggy (fetch_food_coupons / apply_food_coupon)"},
+            "unit_economics": metrics.unit_economics(pol["typical_meal_price"], 4, ue["commission_rate"],
+                                                     ue["rider_payout_solo"], ue["rider_payout_pool"],
+                                                     pol["anchor_starter_credit"]),
+        }
+
+    @app.get("/unit-economics")
+    def unit_econ(meal_price: float = Query(140, ge=0, le=2000), pool_size: int = Query(4, ge=1, le=20),
+                  commission_rate: float = Query(0.22, ge=0, le=1), rider_payout_solo: float = Query(46, ge=0, le=500),
+                  rider_payout_pool: float = Query(50, ge=0, le=500), starter_credit: float = Query(15, ge=0, le=500)):
+        return metrics.unit_economics(meal_price, pool_size, commission_rate, rider_payout_solo,
+                                      rider_payout_pool, starter_credit)
 
     @app.get("/", include_in_schema=False)
     def index():

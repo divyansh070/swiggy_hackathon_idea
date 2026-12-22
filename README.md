@@ -33,6 +33,9 @@ Accuracy: [docs/accuracy_report.md](docs/accuracy_report.md)
 | Checkout (Pocket / UPI / COD), receipt | **Simulated**: `SimulatedGateway`; receipt says "SIMULATED — no order placed" |
 | Gate PINs, bag labels, tracking timeline | **Simulated** (timeline shaped like `track_food_order`) |
 | `SwiggyGateway` (real order flow) | Real code, **locked four ways**, tested only against a fake order server |
+| Insights: fees per person by party size, same-dish solo vs pool | **Live from Swiggy** bills (`data/cart_samples.jsonl`) |
+| Pilot KPIs (orders/pool, fill rate, unfilled-cancel, top-ups, ≤ ₹199 share) | Computed from the prototype's **simulated** pools and Pockets |
+| Unit-economics calculator | **Example model**, assumptions editable; defaults reproduce the deck |
 | Proposed policy numbers (`config/hostelpool.json`) | **Proposed**, not Swiggy charges |
 | Placing orders, payments | **Never**: blocked in `.claude/settings.json` and by the app's tool allowlist |
 

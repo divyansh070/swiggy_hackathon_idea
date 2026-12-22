@@ -671,33 +671,70 @@ function barChart(series) {
 const partyLabel = (n) => (n === 1 ? "Solo" : `${n} people`);
 const perSize = (obj) => Object.fromEntries(Object.entries(obj).map(([n, v]) => [n, v.avg_fees_per_person]));
 
+const pct = (x) => (x == null ? "—" : `${Math.round(x * 1000) / 10}%`);
+const num = (x) => (x == null ? "—" : String(x));
+
+function kpi(value, label, target) {
+  return h("div", { class: "card stat" }, h("div", { class: "num" }, value),
+    h("div", { class: "lbl" }, label, target ? ` · target ${target}` : ""));
+}
+
+function unitCalc(ue) {
+  const fields = [["meal_price", "Meal price ₹"], ["pool_size", "Meals per pool"], ["commission_rate", "Commission (0–1)"],
+    ["rider_payout_solo", "Rider payout solo ₹"], ["rider_payout_pool", "Rider payout pool ₹"], ["starter_credit", "Starter credit ₹"]];
+  const out = h("div", { "aria-live": "polite" });
+  const show = (r) => out.replaceChildren(h("table", { class: "bill" }, h("tbody", {},
+    h("tr", {}, h("td", {}, "Solo trip (1 meal)"), h("td", {}, `${r.solo.per_trip >= 0 ? "+" : "−"}₹${Math.abs(r.solo.per_trip)}`)),
+    h("tr", {}, h("td", {}, `Pool trip (${r.pool.meals} meals)`), h("td", {}, `${r.pool.per_trip >= 0 ? "+" : "−"}₹${Math.abs(r.pool.per_trip)}`)),
+    h("tr", { class: "total" }, h("td", {}, "Pool, per meal"), h("td", {}, `${r.pool.per_meal >= 0 ? "+" : "−"}₹${Math.abs(r.pool.per_meal).toFixed(2)}`)))));
+  const form = h("form", { class: "caps", oninput: async () => {
+    const q = new URLSearchParams(fields.map(([k]) => [k, form.elements[k].value]));
+    try { show(await api(`/unit-economics?${q}`)); } catch (e) { out.replaceChildren(h("p", { class: "alert" }, friendly(e))); }
+  } }, fields.map(([k, label]) => h("label", { for: `ue-${k}` }, label,
+    h("input", { id: `ue-${k}`, name: k, type: "number", step: "any", min: "0", value: ue.inputs[k] }))));
+  show(ue);
+  return h("div", { class: "card" }, h("h3", {}, "Unit economics ", proposed()),
+    h("p", { class: "hint" }, `${ue.label}. Net = commission on food − rider payout (− starter credit for a pool); delivery-fee revenue not counted, as in the deck.`),
+    form, out);
+}
+
 async function loadInsights() {
   const body = $("#insights-body");
   body.replaceChildren(h("div", { class: "loading" }, h("span", { class: "spinner", "aria-hidden": "true" }), "Loading…"));
   try {
-    const m = await api("/metrics");
-    const series = [
-      { name: "From real Swiggy bills", cls: "", values: perSize(m.real_bills.by_party_size) },
-      { name: "HostelPool orders", cls: "alt", values: perSize(m.avg_fees_per_person_by_party_size) },
-    ].filter((se) => Object.keys(se.values).length);
+    const m = await api("/insights");
+    const k = m.kpis;
+    const series = [{ name: "From real Swiggy bills", cls: "", values: perSize(m.real_bills.by_party_size) }]
+      .filter((se) => Object.keys(se.values).length);
+    const w = m.worked_example;
     const times = m.real_bills.headline_times;
-    const pct = (x) => (x == null ? "—" : `${Math.round(x * 100)}%`);
     body.replaceChildren(
+      h("h3", {}, "Pilot KPIs ", sim("App data")),
       h("div", { class: "stats" },
-        h("div", { class: "card stat hero" },
-          h("div", { class: "num" }, rupees(m.fees_saved_by_pooling.total)),
-          h("div", { class: "lbl" }, "Fees saved by ordering together")),
-        h("div", { class: "card stat" }, h("div", { class: "num" }, pct(m.redemption_rate)),
-          h("div", { class: "lbl" }, "Redemption rate (spent ÷ topped up)")),
-        h("div", { class: "card stat" }, h("div", { class: "num" }, rupees(m.unused_balance)),
-          h("div", { class: "lbl" }, "Unused balance"))),
+        kpi(num(k.avg_orders_per_pool.value), "Avg orders per pool", k.avg_orders_per_pool.target),
+        kpi(pct(k.pool_fill_rate.value), "Pool fill rate (3+ and locked)"),
+        kpi(pct(k.unfilled_cancel_rate.value), "Unfilled-cancel rate", k.unfilled_cancel_rate.target),
+        kpi(num(k.topups_per_student_per_week.value), "Pocket top-ups / student / week"),
+        kpi(pct(k.share_of_orders_le_199.value), "Orders ≤ ₹199")),
       h("div", { class: "card" },
         h("p", { class: "headline" }, times ? `Eat together, pay up to ${times}× less in fees` : "Fees per person by party size"),
+        h("p", { class: "hint" }, live()),
         series.length ? barChart(series) : h("p", { class: "hint" }, "No bills yet."),
-        series.length > 0 && h("p", { class: "legend" },
-          series.map((se) => h("span", { class: se.cls }, se.name))),
-        h("p", { class: "hint" }, "Fees per person = everything on the bill beyond the food (GST, platform fee, " +
-          "packaging, delivery), split evenly. Real bills were read from Swiggy; no orders were placed.")),
+        h("p", { class: "hint" }, "Fees per person = everything on the bill beyond the food (taxes, charges, delivery), " +
+          "split evenly. Real bills read from Swiggy; no orders were placed."),
+        w && h("p", { class: "save" }, `Same ₹${w.dish_price} dish: solo ₹${w.solo_to_pay} vs ₹${w.pool_each} each in a ${w.pool_size}-pool ` +
+          `(₹${w.pool_to_pay} bill) — saves ₹${w.saving_each} each.`),
+        h("p", { class: "hint" }, `Coupons: ${m.coupons.applied} applied across ${m.coupons.live_carts_checked} live carts` +
+          (m.coupons.applied ? `, ₹${m.coupons.total_discount} off.` : " (Swiggy's coupon list was empty for these carts)."))),
+      unitCalc(m.unit_economics),
+      h("div", { class: "card" }, h("h3", {}, "A/B/C pilot"),
+        h("ul", { class: "alts" },
+          h("li", {}, h("strong", {}, "A · control: "), "students order solo on Swiggy as today."),
+          h("li", {}, h("strong", {}, "B · Meal Pocket only: "), "weekly Pocket + meals-left nudges, no pools."),
+          h("li", {}, h("strong", {}, "C · Pocket + Anchor Pools + Captain: "), "the full HostelPool loop.")),
+        h("p", { class: "hint" }, "Where each KPI comes from: orders/pool and fill rate from pool lifecycle events; " +
+          "unfilled-cancel rate from timer outcomes; top-ups from Pocket ledger rows; ≤₹199 share from pool items; " +
+          "fees per person from Swiggy's real bills (get_food_cart). Compare C vs B vs A per hostel per week.")),
     );
   } catch (e) {
     body.replaceChildren(h("div", { class: "alert" }, friendly(e)));

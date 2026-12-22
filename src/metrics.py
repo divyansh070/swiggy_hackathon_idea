@@ -96,3 +96,71 @@ def compute(ledger: Ledger, model: dict, samples: list = ()) -> dict:
             "method": "fee model C: each member's share ordered solo vs the real pooled bill",
         },
     }
+
+
+# --- HostelPool Insights (H5) -----------------------------------------------------------------
+
+def unit_economics(meal_price: float, pool_size: int, commission_rate: float, rider_payout_solo: float,
+                   rider_payout_pool: float, starter_credit: float) -> dict:
+    """EXAMPLE MODEL (deck slide 4), assumptions editable. Net contribution = commission on the food −
+    rider payout (− the anchor's starter credit for a pool). Delivery-fee revenue is not counted, as in the
+    deck. Trip figures round to whole rupees; per meal = rounded trip ÷ meals."""
+    if meal_price < 0 or pool_size < 1 or not 0 <= commission_rate <= 1:
+        raise ValueError("meal_price >= 0, pool_size >= 1, 0 <= commission_rate <= 1")
+    solo = round(commission_rate * meal_price - rider_payout_solo)
+    pool = round(commission_rate * meal_price * pool_size - rider_payout_pool - starter_credit)
+    return {"solo": {"per_trip": solo, "per_meal": float(solo)},
+            "pool": {"per_trip": pool, "per_meal": round(pool / pool_size, 2), "meals": pool_size},
+            "label": "Example model — assumptions editable",
+            "inputs": {"meal_price": meal_price, "pool_size": pool_size, "commission_rate": commission_rate,
+                       "rider_payout_solo": rider_payout_solo, "rider_payout_pool": rider_payout_pool,
+                       "starter_credit": starter_credit}}
+
+
+def worked_example(samples: list) -> dict | None:
+    """The same dish (same restaurant, same unit price) bought solo and by the biggest party, from REAL bills."""
+    groups = defaultdict(dict)
+    for r in samples:
+        n, rid = r.get("people"), r.get("restaurant_id")
+        if not n or not rid or r.get("item_count", n) != n:
+            continue
+        groups[(rid, round(r["item_total"] / n, 2))].setdefault(n, r)
+    best = None
+    for (rid, unit), by_n in groups.items():
+        if 1 in by_n and max(by_n) >= 3 and (best is None or max(by_n) > best[2]):
+            best = (rid, unit, max(by_n), by_n)
+    if not best:
+        return None
+    rid, unit, n, by_n = best
+    solo, pool = by_n[1], by_n[n]
+    each = round(pool["to_pay"] / n, 2)
+    return {"restaurant_id": rid, "dish_price": unit, "solo_to_pay": solo["to_pay"], "pool_size": n,
+            "pool_to_pay": pool["to_pay"], "pool_each": each, "saving_each": round(solo["to_pay"] - each, 2),
+            "source": "Live from Swiggy (get_food_cart bills, no orders placed)"}
+
+
+def pool_kpis(pools: list, members: list, top_ups: list, students: int) -> dict:
+    """Deck north-star & guardrail KPIs from app data. pools/members/top_ups: raw rows."""
+    finished = [p for p in pools if p["status"] != "OPEN"]
+    checked = [p for p in pools if p["status"] in ("CHECKED_OUT", "KITCHEN_CANCELLED")]
+    in_pool = defaultdict(list)
+    for m in members:
+        if m["status"] == "IN":
+            in_pool[m["pool_id"]].append(m)
+    filled = [p for p in finished if p["status"] in ("LOCKED", "CHECKED_OUT", "KITCHEN_CANCELLED")
+              and len(in_pool[p["id"]]) >= 3]
+    unfilled_cancel = [p for p in finished if p["resolution"] == "cancel"]
+    meals = [m for p in checked for m in in_pool[p["id"]]]
+    weeks = {week_of(t["ts"]) for t in top_ups}
+    ratio = lambda a, b: round(a / b, 4) if b else None  # noqa: E731
+    return {
+        "avg_orders_per_pool": {"value": round(statistics.mean(len(in_pool[p["id"]]) for p in checked), 2)
+                                if checked else None, "target": "≥ 2.8", "pools": len(checked)},
+        "pool_fill_rate": {"value": ratio(len(filled), len(finished)), "pools": len(finished)},
+        "unfilled_cancel_rate": {"value": ratio(len(unfilled_cancel), len(finished)), "target": "< 3%"},
+        "topups_per_student_per_week": {"value": round(len(top_ups) / (students * len(weeks)), 2)
+                                        if students and weeks else None},
+        "share_of_orders_le_199": {"value": ratio(sum(m["price"] <= 19900 for m in meals), len(meals)),
+                                   "meals": len(meals)},
+        "source": "HostelPool app data (simulated pools and Pockets)",
+    }

@@ -668,3 +668,56 @@ def test_api_never_imports_or_builds_swiggy_gateway():
     assert not hasattr(api_mod, "SwiggyGateway") and not hasattr(api_mod, "SwiggyOrderingClient")
     from src.swiggy_client import ALLOWED_TOOLS
     assert not (ALLOWED_TOOLS & gateway.ORDER_TOOLS)  # lock 1 still holds
+
+
+# --- H5: Insights -------------------------------------------------------------------------
+
+from src import metrics  # noqa: E402
+
+
+def test_unit_economics_defaults_reproduce_the_deck():
+    pol = load_policy()
+    ue = pol["unit_economics"]
+    r = metrics.unit_economics(pol["typical_meal_price"], 4, ue["commission_rate"], ue["rider_payout_solo"],
+                               ue["rider_payout_pool"], pol["anchor_starter_credit"])
+    assert r["solo"]["per_trip"] == -15 and r["pool"]["per_trip"] == 58 and r["pool"]["per_meal"] == 14.5
+    assert r["label"] == "Example model — assumptions editable"
+    with pytest.raises(ValueError):
+        metrics.unit_economics(140, 0, 0.22, 46, 50, 15)
+
+
+def test_unit_economics_endpoint_is_editable(hp):
+    c = hp[0]
+    assert c.get("/unit-economics").json()["pool"]["per_trip"] == 58
+    r = c.get("/unit-economics", params={"pool_size": 2, "meal_price": 150, "starter_credit": 0}).json()
+    assert r["pool"]["per_trip"] == round(0.22 * 300 - 50) and r["pool"]["per_meal"] == 8.0
+    assert c.get("/unit-economics", params={"commission_rate": 2}).status_code == 422
+
+
+def test_worked_example_same_dish_solo_vs_pool_from_real_rows():
+    rows = [{"restaurant_id": "R", "item_total": 119, "to_pay": 153, "people": 1, "item_count": 1},
+            {"restaurant_id": "R", "item_total": 476, "to_pay": 528, "people": 4, "item_count": 4},
+            {"restaurant_id": "R", "item_total": 437, "to_pay": 487, "people": 3, "item_count": 3},  # mixed dishes
+            {"item_total": 98, "to_pay": 121}]
+    w = metrics.worked_example(rows)
+    assert (w["solo_to_pay"], w["pool_size"], w["pool_each"], w["saving_each"]) == (153, 4, 132, 21)
+    assert metrics.worked_example(rows[1:]) is None
+
+
+def test_insights_kpis_from_pool_lifecycle(hp):
+    c, fake, clock, ledger = pool_env(hp)
+    ids = create_four(c, balances=(600, 600, 600, 600))
+    a = locked_pool(c, ids, joins=((1, "13"), (2, "12"), (3, "11")))  # 4 members, all ≤ ₹199
+    c.post(f"/pools/{a['code']}/checkout", json={"student_id": ids[0], "confirm": True})
+    b = start_pool(c, ids)["code"]  # underfilled, then cancelled at ₹0
+    clock.t = T0 + timedelta(minutes=20)
+    c.get(f"/pools/{b}")
+    c.post(f"/pools/{b}/resolve", json={"student_id": ids[0], "choice": "cancel"})
+    k = c.get("/insights").json()
+    kp = k["kpis"]
+    assert kp["avg_orders_per_pool"]["value"] == 4 and kp["avg_orders_per_pool"]["target"] == "≥ 2.8"
+    assert kp["pool_fill_rate"]["value"] == 0.5 and kp["unfilled_cancel_rate"]["value"] == 0.5
+    assert kp["share_of_orders_le_199"]["value"] == 1.0 and kp["topups_per_student_per_week"]["value"] == 1.0
+    assert k["unit_economics"]["pool"]["per_trip"] == 58
+    assert k["coupons"]["live_carts_checked"] >= 2 and k["coupons"]["applied"] == 0
+    assert k["real_bills"]["by_party_size"]  # from the fixture's sample bills

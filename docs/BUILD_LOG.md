@@ -68,3 +68,14 @@ read/search/cart tools only; every cart was flushed and read back empty. No orde
   simulated with Pockets untouched; idempotent per pool; unique 4-digit gate PINs and bag labels
   ("Bag 2/3 · Arpit · PIN 4821"); simulated tracking timeline (Placed → Preparing → Picked up → At gate),
   sped up by `DEMO_SPEED`; DEMO_MODE "Simulate kitchen cancel" refunds every Pocket instantly (`pocket_credits` refund).
+
+## H5 — Insights & pilot dashboard
+- `GET /insights`: deck KPIs from app data (avg orders/pool vs ≥ 2.8, pool fill rate, unfilled-cancel rate vs < 3%,
+  Pocket top-ups/student/week, share of orders ≤ ₹199); fees per person by party size from real bills; a worked
+  example of the same dish solo vs in the biggest pool (real bills: ₹119 thali solo ₹153 vs ₹132 each in a
+  4-pool, ₹21 saved each); live coupon stats.
+- An underfilled-timer cancel is recorded as `cancel`, any other anchor cancel as `anchor_cancel`, so the
+  guardrail KPI counts only the former.
+- Unit-economics calculator (`GET /unit-economics`, "Example model — assumptions editable"): defaults reproduce
+  the deck (solo −₹15, pool trip +₹58, +₹14.50/meal for 4 × ₹140); the deck counts no delivery-fee revenue, so neither does the model. Tested.
+- A/B/C pilot explainer with where each KPI comes from.
