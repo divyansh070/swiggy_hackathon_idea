@@ -1,4 +1,4 @@
-// Meal Credit web app. Plain JS, no build step. Talks to the FastAPI backend on the same origin.
+// HostelPool web app. Plain JS, no build step. Talks to the FastAPI backend on the same origin.
 // Student IDs are only used as keys: the UI always shows names.
 "use strict";
 
@@ -354,7 +354,7 @@ async function loadInsights() {
     const m = await api("/metrics");
     const series = [
       { name: "From real Swiggy bills", cls: "", values: perSize(m.real_bills.by_party_size) },
-      { name: "Meal Credit orders", cls: "alt", values: perSize(m.avg_fees_per_person_by_party_size) },
+      { name: "HostelPool orders", cls: "alt", values: perSize(m.avg_fees_per_person_by_party_size) },
     ].filter((se) => Object.keys(se.values).length);
     const times = m.real_bills.headline_times;
     const pct = (x) => (x == null ? "—" : `${Math.round(x * 100)}%`);

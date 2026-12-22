@@ -1,4 +1,4 @@
-"""Meal Credit API. Budget envelopes + group carts on Swiggy MCP. Never orders, never pays.
+"""HostelPool API: Meal Pocket + Anchor Pools + Pool Captain AI on Swiggy MCP. Never orders, never pays.
 
 uvicorn src.api:create_app --factory --workers 1
 Web app at /, JSON API alongside it. Errors are {"detail": {"code": ..., "message": ...}}.
@@ -17,7 +17,8 @@ from . import metrics
 from .budget_engine import fee_breakdown, load_tax_model
 from .ledger import (MAX_TOP_UP, DuplicateName, InsufficientBalance, Ledger, LedgerError, NotFound,
                      PlanExpired)
-from .planner import SAMPLES_PATH, CartNotEmpty, NoFit, load_samples, plan
+from .planner import (SAMPLES_PATH, CartNotEmpty, NoFit, address_for, diff_bill, load_samples, plan,
+                      price_cart)
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
@@ -57,7 +58,7 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
                samples_path: Path = SAMPLES_PATH, fee_model=load_tax_model) -> FastAPI:
     """client_factory: () -> async context manager yielding a client with `async call()`.
     fee_model: () -> fee model dict (read per request, so a refit applies without restart)."""
-    app = FastAPI(title="Meal Credit", description="Simulated budget envelopes. No orders, no payments.")
+    app = FastAPI(title="HostelPool", description="Prototype on Swiggy MCP. No orders, no payments.")
     ledger = ledger or Ledger()
     # One Swiggy account = one cart: two plans at once would overwrite each other's cart.
     # ponytail: in-process lock, so run a single worker; move to a DB/redis lock for more.
@@ -137,8 +138,29 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
             "order_placed": False,
         }
 
+    async def live_price(address_index, restaurant, cart_items):
+        """Rebuild a cart on Swiggy and read the real bill (flushed after). Maps cart errors."""
+        async with cart_lock:
+            try:
+                async with client_factory() as client:
+                    addr = await address_for(client, address_index)
+                    return await price_cart(client, addr["id"], restaurant["id"], restaurant["name"], cart_items)
+            except CartNotEmpty as e:
+                fail(409, "cart_not_empty", str(e))
+
     @app.post("/confirm/{plan_id}")
-    def confirm(plan_id: int):
+    async def confirm(plan_id: int):
+        """Re-verify the price with Swiggy before debiting: a changed bill or a sold-out item is a
+        409 price_changed and nothing is debited (plan again to see the new price)."""
+        state = ledger_call(ledger.plan_state, plan_id)
+        if state["ready"]:
+            r = state["result"]
+            items = [{"menu_item_id": i["menu_item_id"], "quantity": i["quantity"]} for i in r["items"]]
+            fresh = await live_price(r["address"]["index"], r["restaurant"], items)
+            diff = diff_bill(r["bill"], fresh["bill"], {i["menu_item_id"]: i["quantity"] for i in items},
+                             fresh["lines"])
+            if diff["changed"]:
+                fail(409, "price_changed", "Swiggy's price or stock changed since this plan", diff=diff)
         return ledger_call(ledger.confirm, plan_id)
 
     @app.get("/orders")

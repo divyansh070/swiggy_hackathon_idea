@@ -23,10 +23,12 @@ CALLBACK_PORT = 8765
 REDIRECT_URI = f"http://localhost:{CALLBACK_PORT}/callback"
 LOGIN_TIMEOUT_S = 300
 
-# Read, search and cart tools only. No payment, order, address-editing or coupon tools.
+# Read, search and cart tools only (coupons only change the cart). No payment, order or
+# address-editing tools: anything else raises before any network call.
 ALLOWED_TOOLS = frozenset({
     "get_addresses", "search_menu", "search_restaurants", "get_restaurant_menu",
     "update_food_cart", "get_food_cart", "flush_food_cart",
+    "fetch_food_coupons", "apply_food_coupon",
 })
 
 
@@ -127,7 +129,7 @@ class SwiggyFood:
         auth = OAuthClientProvider(
             server_url=self.server_url,
             client_metadata=OAuthClientMetadata(
-                client_name="Meal Credit (prototype)",
+                client_name="Meal Credit (prototype)",  # registered name; kept so the stored OAuth client stays valid
                 redirect_uris=[REDIRECT_URI],
                 grant_types=["authorization_code", "refresh_token"],
                 response_types=["code"],

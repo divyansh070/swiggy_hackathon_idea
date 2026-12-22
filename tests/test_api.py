@@ -64,16 +64,30 @@ def test_topup_plan_confirm_flow(env):
     assert p["split"] == {str(a): 54.68, str(b): 54.66, str(d): 54.66}
     assert p["check_budget"]["fits"] and p["check_budget"]["total_shortfall"] == 0
     assert p["order_placed"] is False
-    assert fake.calls[-1] == "flush_food_cart"  # cart emptied after planning
+    assert fake.calls[-2:] == ["flush_food_cart", "get_food_cart"]  # cart emptied and verified
     assert balances(c) == {a: 200, b: 200, d: 200}  # planning debits nothing
 
     calls_before = list(fake.calls)
     o = c.post(f"/confirm/{p['plan_id']}").json()
     assert o["status"] == "SIMULATED" and o["already_confirmed"] is False
     assert o["splits"] == {str(a): 54.68, str(b): 54.66, str(d): 54.66}
-    assert fake.calls == calls_before  # confirm never talks to Swiggy
+    # confirm re-verifies the bill with Swiggy (cart rebuilt, read, flushed), never orders
+    assert fake.calls[len(calls_before):] == ["get_addresses", "get_food_cart", "update_food_cart",
+                                              "get_food_cart", "flush_food_cart", "get_food_cart"]
     assert balances(c) == {a: 145.32, b: 145.34, d: 145.34}
     assert [x["order_id"] for x in c.get("/orders").json()] == [o["order_id"]]
+
+
+def test_confirm_reverifies_price_and_blocks_on_change(env):
+    c, fake, _, _ = env
+    a = student(c, "A", 500)
+    pid = c.post("/plan", json={"members": [a], "query": "thali", "veg": True}).json()["plan_id"]
+    fake.to_pay = 170  # Swiggy's price moved after the plan was shown
+    r = c.post(f"/confirm/{pid}")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "price_changed"
+    assert r.json()["detail"]["diff"]["prices"]["to_pay"] == {"was": 164, "now": 170}
+    assert balances(c) == {a: 500} and c.get("/orders").json() == []  # nothing debited
+    assert fake.calls[-2:] == ["flush_food_cart", "get_food_cart"]
 
 
 def test_double_confirm_is_idempotent(env):
@@ -210,8 +224,8 @@ def test_web_app_is_served(env):
     r = c.get("/")
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
     html = r.text
-    assert "<title>Meal Credit</title>" in html
-    assert "Built on Swiggy MCP · demo: no real orders or payments" in html
+    assert "<title>HostelPool</title>" in html
+    assert "Built on Swiggy MCP · prototype: no real orders or payments" in html
     for tab in ("Wallet", "Group meal", "Insights"):
         assert tab in html
     for asset, kind in (("/static/app.js", "javascript"), ("/static/style.css", "text/css")):

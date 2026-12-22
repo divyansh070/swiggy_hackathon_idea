@@ -24,6 +24,73 @@ class NoFit(RuntimeError):
     """No candidate's real bill fit the budget."""
 
 
+BILL_KEYS = ("item_total", "delivery_charge", "taxes_and_charges", "to_pay")
+
+
+def bill_of(data: dict) -> dict:
+    """The real bill from get_food_cart's data: pricing + live coupon discount."""
+    p = data["pricing"]
+    return {**{k: p.get(k, 0) for k in BILL_KEYS},
+            "discount": float((data.get("offers") or {}).get("coupon_discount") or 0)}
+
+
+def cart_lines(data: dict) -> list:
+    """Line items without anything personal: id, name, qty, Swiggy's price for the line."""
+    return [{"menu_item_id": str(i["menu_item_id"]), "name": i.get("name"), "quantity": i["quantity"],
+             "final_price": i.get("final_price", i.get("total")), "in_stock": i.get("in_stock", 1)}
+            for i in (data or {}).get("items", [])]
+
+
+async def address_for(client, address_index: int) -> dict:
+    """get_addresses first (CLAUDE.md); every ID comes from this result."""
+    addresses = (await client.call("get_addresses"))["addresses"]
+    if not 0 <= address_index < len(addresses):
+        raise ValueError(f"address_index must be 0..{len(addresses) - 1}")
+    return addresses[address_index]
+
+
+async def require_empty_cart(client, address_id) -> None:
+    """Our flush would also wipe a cart the user built themselves: refuse instead."""
+    existing = await client.call("get_food_cart", addressId=address_id)
+    if (existing.get("data") or {}).get("items"):
+        raise CartNotEmpty("The Swiggy cart already has items. Empty it in the app, then retry.")
+
+
+async def flush_and_verify(client, address_id) -> bool:
+    """Empty the cart, then read it back: True only if Swiggy says it is empty."""
+    await client.call("flush_food_cart")
+    left = await client.call("get_food_cart", addressId=address_id)
+    return not (left.get("data") or {}).get("items")
+
+
+async def price_cart(client, address_id, restaurant_id, restaurant_name, cart_items: list,
+                     log=lambda msg: None) -> dict:
+    """Build this exact cart, read Swiggy's real bill, flush, verify empty. Never orders.
+
+    Returns {bill, lines, cart_empty_after_flush}. Raises CartNotEmpty before touching a
+    cart that already has the user's items.
+    """
+    await require_empty_cart(client, address_id)
+    try:
+        await client.call("update_food_cart", restaurantId=restaurant_id, restaurantName=restaurant_name,
+                          cartItems=cart_items, addressId=address_id)
+        data = (await client.call("get_food_cart", addressId=address_id, restaurantName=restaurant_name))["data"]
+        out = {"bill": bill_of(data) if data else None, "lines": cart_lines(data)}
+    finally:
+        empty = await flush_and_verify(client, address_id)
+        log("Cart emptied (no order placed)." if empty else "WARNING: cart not empty after flush")
+    return {**out, "cart_empty_after_flush": empty}
+
+
+def diff_bill(old: dict, new: dict, want: dict, lines: list) -> dict:
+    """What changed between the bill we showed and a fresh one. want: {menu_item_id: qty}."""
+    got = {l["menu_item_id"]: l["quantity"] for l in lines if l.get("in_stock", 1)}
+    missing = sorted(i for i in want if got.get(i, 0) < want[i])
+    changed = {k: {"was": old.get(k), "now": new.get(k)}
+               for k in ("item_total", "to_pay") if new and old.get(k) != new.get(k)}
+    return {"changed": bool(changed or missing or not new), "prices": changed, "out_of_stock": missing}
+
+
 def fees_per_person(pricing: dict, people: int) -> float:
     """Everything on top of the food (delivery, taxes, fees), per head."""
     return round((pricing["to_pay"] - pricing["item_total"]) / people, 2)
@@ -90,10 +157,7 @@ async def plan(client, query: str, people: int, budget: float, veg: bool, sort: 
     if people < 1 or budget <= 0:
         raise ValueError("people must be >= 1 and budget > 0")
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    addresses = (await client.call("get_addresses"))["addresses"]
-    if not 0 <= address_index < len(addresses):
-        raise ValueError(f"address_index must be 0..{len(addresses) - 1}")
-    addr = addresses[address_index]
+    addr = await address_for(client, address_index)
     address_id = addr["id"]
     log(f"Delivering to saved address #{address_index} ({addr.get('addressTag', '?')})")
 
@@ -104,11 +168,9 @@ async def plan(client, query: str, people: int, budget: float, veg: bool, sort: 
     if not carts:
         raise NoFit(f"no {query!r} cart for {people} is estimated under ₹{budget:g}")
 
-    # The flush below would also wipe a cart the user built themselves: refuse instead.
-    existing = await client.call("get_food_cart", addressId=address_id)
-    if (existing.get("data") or {}).get("items"):
-        raise CartNotEmpty("The Swiggy cart already has items. Empty it in the app, then retry.")
-
+    await require_empty_cart(client, address_id)
+    menu_prices = {str(i["menu_item_id"]): i["price"] for i in items}
+    result = None
     try:
         for attempt, cart in enumerate(carts[:MAX_ATTEMPTS], 1):
             rid, name = cart["restaurant_id"], cart["restaurant_name"]
@@ -132,8 +194,8 @@ async def plan(client, query: str, people: int, budget: float, veg: bool, sort: 
             if p["to_pay"] > budget:
                 log(f"- {name}: real bill ₹{p['to_pay']} is over ₹{budget:g}, trying next")
                 continue
-            bill = {k: p.get(k, 0) for k in ("item_total", "delivery_charge", "taxes_and_charges", "to_pay")}
-            return {
+            bill = {k: p.get(k, 0) for k in BILL_KEYS}
+            result = {
                 "restaurant": {"id": str(rid), "name": name},
                 "items": [{**i, "name": cart["dish"]} for i in cart["cartItems"]],
                 "bill": bill,
@@ -148,8 +210,14 @@ async def plan(client, query: str, people: int, budget: float, veg: bool, sort: 
                 "people": people,
                 "query": query,
                 "address": {"index": address_index, "tag": addr.get("addressTag")},
+                "cart_lines": cart_lines(data),
+                "menu_prices": {i: menu_prices.get(i) for i in want},
+                "discount": bill_of(data)["discount"],
             }
-        raise NoFit(f"no cart under ₹{budget:g} in the top {MAX_ATTEMPTS} candidates")
+            break
+        else:
+            raise NoFit(f"no cart under ₹{budget:g} in the top {MAX_ATTEMPTS} candidates")
     finally:
-        await client.call("flush_food_cart")
-        log("Cart emptied (no order placed).")
+        empty = await flush_and_verify(client, address_id)
+        log("Cart emptied (no order placed)." if empty else "WARNING: cart not empty after flush")
+    return {**result, "cart_empty_after_flush": empty}

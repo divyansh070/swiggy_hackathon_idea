@@ -225,6 +225,21 @@ class Ledger:
         expires = (self.now() + PLAN_TTL).isoformat(timespec="seconds")
         return {"plan_id": pid, "check_budget": check, "expires_at": expires}
 
+    def plan_state(self, plan_id: int) -> dict:
+        """The saved plan and whether confirm would debit now (not confirmed, fresh, everyone covered).
+        The API re-verifies the price with Swiggy only when `ready`."""
+        with self._tx() as db:
+            plan = db.execute("SELECT * FROM plans WHERE id = ?", (plan_id,)).fetchone()
+            if plan is None:
+                raise NotFound(f"no plan {plan_id}")
+            confirmed = db.execute("SELECT 1 FROM orders WHERE plan_id = ?", (plan_id,)).fetchone() is not None
+            members = json.loads(plan["members"])
+            bill = json.loads(plan["bill"])
+            shares = {int(m): v for m, v in bill["shares_paise"].items()}
+            fits = self._check(members, shares, self._balances_paise(db, members))["fits"]
+        fresh = self.now() - datetime.fromisoformat(plan["ts"]) <= PLAN_TTL
+        return {"result": bill, "ready": not confirmed and fresh and fits}
+
     def confirm(self, plan_id: int) -> dict:
         """Debit each member's frozen share and record a SIMULATED order. Never calls Swiggy.
 

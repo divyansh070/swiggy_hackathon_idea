@@ -1,6 +1,6 @@
 :root {
-  --accent: #d9480f;        /* Meal Credit orange */
-  --accent-soft: #fff1e8;
+  --accent: #3730a3;        /* HostelPool indigo: deliberately not Swiggy's brand colours */
+  --accent-soft: #eef0ff;
   --ink: #1f1a17;
   --muted: #6b625c;
   --line: #ece6e1;
@@ -19,6 +19,7 @@
 body { margin: 0; padding-bottom: calc(var(--tabs-h) + env(safe-area-inset-bottom)); }
 main { max-width: 520px; margin: 0 auto; padding: 0 16px 16px; }
 h1 { font-size: 1.15rem; margin: 0; letter-spacing: .2px; }
+.sub { margin: 0; font-size: .75rem; color: var(--muted); }
 h2 { font-size: 1.4rem; margin: 18px 0 4px; }
 label { display: block; font-weight: 600; margin: 14px 0 6px; }
 .hint { color: var(--muted); font-size: .9rem; margin: 4px 0 12px; }
@@ -92,11 +93,11 @@ legend { font-weight: 600; margin-bottom: 8px; }
 .stat.hero .lbl { color: #fff; opacity: .9; }
 svg.bars { width: 100%; height: auto; display: block; }
 svg.bars .bar { fill: var(--accent); }
-svg.bars .bar.alt { fill: #f4a47c; }
+svg.bars .bar.alt { fill: #a5b4fc; }
 .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: .85rem; color: var(--muted); margin: 6px 0 0; }
 .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px;
         margin-right: 6px; background: var(--accent); vertical-align: -1px; }
-.legend span.alt::before { background: #f4a47c; }
+.legend span.alt::before { background: #a5b4fc; }
 .headline { font-size: 1.25rem; font-weight: 800; margin: 0 0 4px; line-height: 1.25; }
 svg.bars text { font: 12px system-ui, sans-serif; fill: var(--ink); }
 svg.bars .axis { stroke: var(--line); }

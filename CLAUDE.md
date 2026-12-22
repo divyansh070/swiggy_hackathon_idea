@@ -1,5 +1,5 @@
-# Meal Credit – Swiggy Food for Thought 2.0 prototype
-Product: student meal-budget envelopes + group-cart splitting, built on Swiggy MCP.
+# HostelPool – Swiggy Food for Thought 2.0 prototype
+Product: HostelPool: Meal Pocket + Anchor Pools + Pool Captain AI, built on Swiggy MCP.
 Rules:
 - NEVER place orders, pay, checkout, or book tables — not from Claude Code, not from the app.
 - The app runs in DRY_RUN mode permanently: it builds the real cart and reads the real bill, then returns a simulated order confirmation.

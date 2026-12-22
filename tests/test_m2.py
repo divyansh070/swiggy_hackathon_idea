@@ -25,11 +25,11 @@ def pinned_model(monkeypatch):
 def test_allowlist_is_exactly_read_search_cart():
     assert ALLOWED_TOOLS == {"get_addresses", "search_menu", "search_restaurants",
                              "get_restaurant_menu", "update_food_cart", "get_food_cart",
-                             "flush_food_cart"}
+                             "flush_food_cart", "fetch_food_coupons", "apply_food_coupon"}
 
 
 @pytest.mark.parametrize("name", ["place_food_order", "confirm_order", "get_payment_options",
-                                  "check_payment_status", "apply_food_coupon", "delete_address",
+                                  "check_payment_status", "track_food_order", "delete_address",
                                   "create_address", "checkout", "book_table", "GET_ADDRESSES", ""])
 def test_blocked_tool_raises_before_network(name):
     class Tripwire:
@@ -79,7 +79,7 @@ def test_plan_happy_path_reads_bill_records_sample_and_flushes(tmp_path):
     assert result["fees_per_person"] == 35.0 and result["split"] == {"Person 1": 164.0}
     assert result["estimate"] == {"ranking": 162.0, "assumed_delivery": 0.0, "with_real_delivery": 173.0}
     assert sw.calls == ["get_addresses", "search_menu", "get_food_cart", "get_restaurant_menu",
-                        "update_food_cart", "get_food_cart", "flush_food_cart"]
+                        "update_food_cart", "get_food_cart", "flush_food_cart", "get_food_cart"]
     rows = [json.loads(x) for x in (tmp_path / "s.jsonl").read_text().splitlines()]
     assert rows == [{"restaurant_id": "1417272", "item_total": 129.0, "delivery": 0.0,
                      "taxes_and_charges": 34.93, "to_pay": 164.0, "people": 1, "item_count": 1,
@@ -121,7 +121,7 @@ def test_plan_over_budget_tries_at_most_three_then_flushes(tmp_path):
     with pytest.raises(planner.NoFit):
         run_plan(sw, tmp_path, budget=10_000)
     assert sw.calls.count("update_food_cart") == 3
-    assert sw.calls[-1] == "flush_food_cart" and sw.calls.count("flush_food_cart") == 1
+    assert sw.calls[-2:] == ["flush_food_cart", "get_food_cart"] and sw.calls.count("flush_food_cart") == 1
     assert len((tmp_path / "s.jsonl").read_text().splitlines()) == 3
 
 
@@ -142,7 +142,7 @@ def test_plan_flushes_even_when_a_call_fails(tmp_path):
     sw = FakeSwiggy(fail_on="update_food_cart")
     with pytest.raises(RuntimeError):
         run_plan(sw, tmp_path)
-    assert sw.calls[-1] == "flush_food_cart"
+    assert sw.calls[-2:] == ["flush_food_cart", "get_food_cart"]
 
 
 def test_plan_bad_address_index(tmp_path):
