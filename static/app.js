@@ -55,6 +55,7 @@ const FRIENDLY = {
   no_balance: "These friends have ₹0. Top up their Pockets, or set a budget.",
   unknown_gate: "That gate isn't set up yet.",
   pocket_short: "That Pocket can't cover this meal. Top it up first.",
+  pockets_short: "Someone's Pocket can't cover their share. Top them up, or pay by UPI/COD (simulated).",
   over_cap: "That dish is over the cap.",
   pool_closed: "This pool isn't taking that action any more.",
   anchor_out_of_stock: "The anchor's dish sold out. Cancel this pool or start a new one.",
@@ -389,7 +390,7 @@ async function openPool(code, quiet = false) {
     if (!quiet) show("pool");
     renderPool();
     stopPoll();
-    if (["OPEN", "EXPIRED_UNDERFILLED", "RESOLVED"].includes(state.pool.status)) {
+    if (["OPEN", "EXPIRED_UNDERFILLED", "RESOLVED", "CHECKED_OUT"].includes(state.pool.status)) {
       state.poll = setInterval(refreshPool, 2000);
     }
   } catch (e) {
@@ -408,7 +409,8 @@ async function refreshPool() {
       state.lockTried = p.code;
       lockPool(false);
     }
-    if (!["OPEN", "EXPIRED_UNDERFILLED", "RESOLVED"].includes(p.status)) stopPoll();
+    const trackingDone = p.status === "CHECKED_OUT" && p.tracking && p.tracking.status === "AT_GATE";
+    if (!["OPEN", "EXPIRED_UNDERFILLED", "RESOLVED", "CHECKED_OUT"].includes(p.status) || trackingDone) stopPoll();
   } catch { /* keep the last view; next tick retries */ }
 }
 
@@ -551,7 +553,7 @@ function renderPool() {
       } }, "Copy link")),
     p.rolled_to && h("p", { class: "save" }, `Rolled into pool ${p.rolled_to}. `,
       h("button", { type: "button", class: "btn ghost", onclick: () => openPool(p.rolled_to) }, "Open it")),
-    actions));
+    actions), p.order && renderOrder(p));
   if (p.joins_open) renderJoin(p, box);
 }
 
@@ -564,8 +566,42 @@ setInterval(() => {
   }
 }, 1000);
 
-function openCheckout() {
-  toast("Checkout arrives in the next build step.");
+function openCheckout(p) {
+  const dlg = $("#checkout");
+  const bal = (id) => (state.students.find((s) => s.id === id) || {}).balance;
+  $("#checkout-people").replaceChildren(...p.members.map((m) => h("li", { class: bal(m.student_id) < m.share ? "short" : "" },
+    h("span", {}, h("strong", {}, m.name), " ", rupees(m.share)),
+    h("span", { class: "after" }, `Pocket ${rupees(bal(m.student_id))}`))));
+  dlg.onclose = async () => {
+    if (dlg.returnValue !== "pay") return;
+    const method = dlg.querySelector("input[name=pay]:checked").value;
+    const r = await poolAction("checkout", { student_id: p.anchor_id, method, confirm: true },
+      "Checked out (simulated): no order placed");
+    if (r) {
+      stopPoll();
+      state.poll = setInterval(refreshPool, 2000);  // tracking keeps moving
+    }
+  };
+  dlg.returnValue = "";
+  dlg.showModal();
+}
+
+function renderOrder(p) {
+  const o = p.order;
+  const t = p.tracking;
+  return h("article", { class: "card" },
+    h("p", { class: "badge" }, "SIMULATED — no order placed"),
+    h("p", { class: "hint" }, `Ref ${o.order_ref} · paid by ${({ pocket: "Meal Pockets", upi: "UPI (simulated)", cod: "COD (simulated)" })[o.method]}`),
+    h("h3", {}, "Gate pickup"),
+    h("ul", { class: "people" }, o.bags.map((b) => h("li", {}, h("strong", {}, b.label)))),
+    t && [h("h3", {}, "Tracking ", sim()),
+      h("ul", { class: "people" }, t.steps.map((st) => h("li", { class: st.done ? "" : "todo" },
+        h("span", {}, `${st.done ? "✅" : "⏳"} ${st.label}`),
+        h("span", { class: "after" }, new Date(st.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))))),
+      h("p", { class: "hint" }, t.etaMinutes > 0 ? `About ${Math.ceil(t.etaMinutes)} min to the gate.` : "At the gate. Show your PIN.")],
+    o.status === "KITCHEN_CANCELLED" && h("p", { class: "alert" }, "The kitchen cancelled. Every Pocket was refunded instantly."),
+    p.demo_mode && p.status === "CHECKED_OUT" && h("button", { type: "button", class: "btn ghost wide",
+      onclick: () => poolAction("simulate-kitchen-cancel", {}, "Kitchen cancelled: Pockets refunded") }, "Simulate kitchen cancel"));
 }
 
 // ---------- receipt ----------

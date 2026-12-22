@@ -21,7 +21,8 @@ from . import captain, metrics
 from .accuracy import check as accuracy_check
 from .policy import (address_index, delivery_fee, load_policy, meals_left, next_slot, slot_for, starter_credit,
                      typical_meal_cost)
-from .pools import OverCap, PocketShort, PoolBook, PoolClosed, PoolError, seconds_left
+from .gateway import NeedsConfirmation, SimulatedGateway, tracking
+from .pools import OverCap, PocketShort, PocketsShort, PoolBook, PoolClosed, PoolError, seconds_left
 from .budget_engine import fee_breakdown, load_tax_model
 from .ledger import (MAX_TOP_UP, DuplicateName, InsufficientBalance, Ledger, LedgerError, NotFound,
                      PlanExpired)
@@ -89,6 +90,12 @@ class ResolveIn(BaseModel):
     choice: Literal["pay_split_fee", "roll", "cancel"]
 
 
+class CheckoutIn(BaseModel):
+    student_id: int
+    method: Literal["pocket", "upi", "cod"] = "pocket"
+    confirm: bool = False  # the anchor's explicit "yes, check out"
+
+
 class LockIn(BaseModel):
     student_id: int
     accept_changes: bool = False  # anchor re-confirms after seeing a price diff
@@ -123,6 +130,7 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
     app = FastAPI(title="HostelPool", description="Prototype on Swiggy MCP. No orders, no payments.")
     ledger = ledger or Ledger()
     book = PoolBook(ledger)
+    gateway = SimulatedGateway()  # the only gateway the app ever builds (see src/gateway.py locks)
     menus = {}  # pool code -> (expires_at, dishes): one menu read per pool lifetime
     # One Swiggy account = one cart: two plans at once would overwrite each other's cart.
     # ponytail: in-process lock, so run a single worker; move to a DB/redis lock for more.
@@ -141,6 +149,8 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
             fail(410, "plan_expired", str(e))
         except PocketShort as e:
             fail(409, "pocket_short", str(e), need=e.need, have=e.have)
+        except PocketsShort as e:
+            fail(409, "pockets_short", str(e), short=e.short)
         except OverCap as e:
             fail(422, "over_cap", str(e))
         except PoolClosed as e:
@@ -383,8 +393,33 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
             "lock_due": pool["status"] == "OPEN" and left == 0,  # timer ended full: anchor locks now
             "share": {"url": link, "text": text, "whatsapp": "https://wa.me/?text=" + quote(text)},
             "demo_mode": demo_mode, "demo_speed": demo_speed,
+            "tracking": tracking(pool["order"]["order_ref"], pool["gate"], datetime.fromisoformat(pool["order"]["ts"]),
+                                 now, demo_speed) if pool["order"] and pool["status"] == "CHECKED_OUT" else None,
             "order_placed": False,
         }
+
+    @app.post("/pools/{code}/checkout")
+    async def checkout_pool(code: str, body: CheckoutIn, request: Request):
+        """SIMULATED checkout through SimulatedGateway: debits Pockets (method pocket), issues gate PINs.
+        No Swiggy order or payment tool is ever called."""
+        pool = ledger_call(book.get, code)
+        if pool["order"]:
+            return {**pool_view(pool, request), "already_checked_out": True}
+        try:
+            order = await gateway.place(pool, confirmed=body.confirm, idempotency_key=f"pool-{pool['id']}")
+        except NeedsConfirmation as e:
+            fail(400, "needs_confirmation", str(e))
+        done = ledger_call(book.checkout, code, body.student_id, body.method, order["order_ref"])
+        return {**pool_view(done, request), "already_checked_out": done["already_checked_out"],
+                "receipt": "SIMULATED — no order placed"}
+
+    @app.post("/pools/{code}/simulate-kitchen-cancel")
+    def kitchen_cancel(code: str, request: Request):
+        """DEMO_MODE only: the kitchen cancels after checkout; every Pocket is refunded instantly."""
+        if not demo_mode:
+            fail(404, "not_found", "demo helpers are off (set DEMO_MODE=1)")
+        res = ledger_call(book.kitchen_cancel, code)
+        return {**pool_view(res, request), "refunds": res["refunds"]}
 
     @app.post("/pools", status_code=201)
     async def create_pool(body: PoolIn, request: Request):

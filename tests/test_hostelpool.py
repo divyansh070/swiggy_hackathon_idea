@@ -502,3 +502,169 @@ def test_cancel_open_pool_by_anchor_only(hp):
     code = start_pool(c, ids)["code"]
     assert c.post(f"/pools/{code}/cancel", json={"student_id": ids[1]}).status_code == 400
     assert c.post(f"/pools/{code}/cancel", json={"student_id": ids[0]}).json()["status"] == "CANCELLED"
+
+
+# --- H4: checkout, gate pickup, order gateway ----------------------------------------------
+
+import ast  # noqa: E402
+
+from src import gateway  # noqa: E402
+
+
+def locked_pool(c, ids, joins=((1, "13"), (2, "12"))):
+    code = start_pool(c, ids)["code"]
+    for i, mid in joins:
+        c.post(f"/pools/{code}/join", json={"student_id": ids[i], "menu_item_id": mid})
+    r = c.post(f"/pools/{code}/lock", json={"student_id": ids[0]})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_checkout_pocket_debits_shares_pins_and_is_idempotent(hp):
+    c, fake, clock, ledger = pool_env(hp)
+    ids = create_four(c)
+    pool = locked_pool(c, ids)
+    code = pool["code"]
+    before = {b["id"]: b["balance"] for b in ledger.balances()}
+    assert c.post(f"/pools/{code}/checkout", json={"student_id": ids[0]}).json()["detail"]["code"] == "needs_confirmation"
+    assert c.post(f"/pools/{code}/checkout", json={"student_id": ids[1], "confirm": True}).status_code == 400
+    r = c.post(f"/pools/{code}/checkout", json={"student_id": ids[0], "confirm": True}).json()
+    assert r["status"] == "CHECKED_OUT" and r["receipt"] == "SIMULATED — no order placed" and r["order_placed"] is False
+    assert r["order"]["order_ref"].startswith(f"SIM-{code}")
+    after = {b["id"]: b["balance"] for b in ledger.balances()}
+    for m in r["members"]:
+        assert round(before[m["student_id"]] - after[m["student_id"]], 2) == m["share"]
+    pins = [b["pin"] for b in r["order"]["bags"]]
+    assert len(set(pins)) == 3 and all(len(p) == 4 and p.isdigit() for p in pins)
+    assert r["order"]["bags"][1]["label"] == f"Bag 2/3 · Arpit · PIN {pins[1]}"
+    again = c.post(f"/pools/{code}/checkout", json={"student_id": ids[0], "confirm": True}).json()
+    assert again["already_checked_out"] and again["order"]["order_ref"] == r["order"]["order_ref"]
+    assert {b["id"]: b["balance"] for b in ledger.balances()} == after  # no double debit
+    assert not any(t in fake.calls for t in gateway.ORDER_TOOLS)
+
+
+def test_checkout_shortfall_blocks_everyone_and_upi_cod_leave_pockets(hp):
+    c, fake, clock, ledger = pool_env(hp)
+    ids = create_four(c)
+    pool = locked_pool(c, ids)
+    # Arpit spends most of his Pocket elsewhere after joining
+    with ledger._tx(write_lock=True) as db:
+        db.execute("UPDATE pockets SET balance = 1000 WHERE student_id = ?", (ids[1],))
+    before = {b["id"]: b["balance"] for b in ledger.balances()}
+    r = c.post(f"/pools/{pool['code']}/checkout", json={"student_id": ids[0], "confirm": True})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "pockets_short" and "Arpit" in r.json()["detail"]["short"]
+    assert {b["id"]: b["balance"] for b in ledger.balances()} == before and ledger.rows("pocket_debits") == []
+    ok = c.post(f"/pools/{pool['code']}/checkout", json={"student_id": ids[0], "confirm": True, "method": "cod"}).json()
+    assert ok["order"]["method"] == "cod" and {b["id"]: b["balance"] for b in ledger.balances()} == before
+
+
+def test_tracking_timeline_is_simulated_and_advances(hp):
+    c, fake, clock, ledger = pool_env(hp, speed=10)
+    ids = create_four(c)
+    code = locked_pool(c, ids)["code"]
+    c.post(f"/pools/{code}/checkout", json={"student_id": ids[0], "confirm": True})
+    t = c.get(f"/pools/{code}").json()["tracking"]
+    assert t["simulated"] and t["status"] == "PLACED" and t["steps"][-1]["label"] == f"At {GATE}"
+    clock.t += timedelta(minutes=2.6)  # 26 demo-minutes at DEMO_SPEED=10
+    t = c.get(f"/pools/{code}").json()["tracking"]
+    assert t["status"] == "AT_GATE" and t["etaMinutes"] == 0 and all(s["done"] for s in t["steps"])
+
+
+def test_kitchen_cancel_refunds_every_pocket_instantly(hp):
+    c, fake, clock, ledger = pool_env(hp)
+    ids = create_four(c)
+    code = locked_pool(c, ids)["code"]
+    assert c.post(f"/pools/{code}/simulate-kitchen-cancel").status_code == 409  # not checked out yet
+    before = {b["id"]: b["balance"] for b in ledger.balances()}
+    c.post(f"/pools/{code}/checkout", json={"student_id": ids[0], "confirm": True})
+    r = c.post(f"/pools/{code}/simulate-kitchen-cancel").json()
+    assert r["status"] == "KITCHEN_CANCELLED" and r["order"]["status"] == "KITCHEN_CANCELLED"
+    assert {b["id"]: b["balance"] for b in ledger.balances()} == before
+    assert sorted(x["kind"] for x in ledger.rows("pocket_credits")) == ["refund"] * 3 + ["starter"]
+    c2, *_ = pool_env(hp, demo=False)
+    assert c2.post(f"/pools/{code}/simulate-kitchen-cancel").status_code == 404
+
+
+class FakeOrderServer:
+    """Swiggy's documented order states: place -> PENDING_PAYMENT, status SUCCESS/FAILED, confirm -> PLACED."""
+
+    def __init__(self, payment="SUCCESS", timeout=False):
+        self.calls, self.orders, self.payment, self.timeout = [], {}, payment, timeout
+
+    async def call(self, name, **kw):
+        self.calls.append(name)
+        if name == "get_payment_options":
+            return {"methods": ["Cash"]}
+        if name == "place_food_order":
+            oid = f"O{len(self.orders) + 1}"
+            self.orders[oid] = "PENDING_PAYMENT"
+            if self.timeout:
+                raise TimeoutError("no response")
+            return {"orderId": oid, "paasId": "P" + oid, "status": "PENDING_PAYMENT"}
+        if name == "check_payment_status":
+            return {"status": self.payment}
+        if name == "confirm_order":
+            self.orders[kw["orderId"]] = "PLACED"
+            return {"status": "PLACED"}
+        raise AssertionError(name)
+
+
+def run(coro_fn):
+    return anyio.run(coro_fn)
+
+
+def test_swiggy_gateway_locked_without_env_and_client_never_sends(monkeypatch):
+    monkeypatch.delenv("ORDERING_ENABLED", raising=False)
+    with pytest.raises(gateway.OrderingDisabled):
+        gateway.SwiggyGateway(FakeOrderServer(), "addr")
+    with pytest.raises(gateway.OrderingDisabled):
+        gateway.SwiggyOrderingClient()
+    monkeypatch.setenv("ORDERING_ENABLED", "true")
+    client = gateway.SwiggyOrderingClient()
+    with pytest.raises(gateway.OrderingDisabled):
+        run(lambda: client.call("place_food_order"))  # lock 4: no transport, even when enabled
+    with pytest.raises(PermissionError):
+        run(lambda: client.call("update_food_cart"))
+
+
+def test_swiggy_gateway_success_flow_and_idempotency(monkeypatch):
+    monkeypatch.setenv("ORDERING_ENABLED", "true")
+    srv = FakeOrderServer()
+    gw = gateway.SwiggyGateway(srv, "addr")
+    with pytest.raises(gateway.NeedsConfirmation):
+        run(lambda: gw.place({"code": "X"}, confirmed=False, idempotency_key="pool-1"))
+    assert srv.calls == []
+    r = run(lambda: gw.place({"code": "X"}, confirmed=True, idempotency_key="pool-1"))
+    assert r["status"] == "PLACED" and srv.orders == {"O1": "PLACED"}
+    assert srv.calls == ["get_payment_options", "place_food_order", "check_payment_status", "confirm_order"]
+    assert run(lambda: gw.place({"code": "X"}, confirmed=True, idempotency_key="pool-1")) == r
+    assert srv.calls.count("place_food_order") == 1
+
+
+def test_swiggy_gateway_payment_failure_and_timeout_never_retry(monkeypatch):
+    monkeypatch.setenv("ORDERING_ENABLED", "true")
+    srv = FakeOrderServer(payment="FAILED")
+    r = run(lambda: gateway.SwiggyGateway(srv, "addr").place({}, confirmed=True, idempotency_key="k"))
+    assert r["status"] == "PAYMENT_FAILED" and "confirm_order" not in srv.calls
+    srv = FakeOrderServer(timeout=True)
+    gw = gateway.SwiggyGateway(srv, "addr")
+    with pytest.raises(gateway.OrderStatusUnknown):
+        run(lambda: gw.place({}, confirmed=True, idempotency_key="k"))
+    assert srv.calls.count("place_food_order") == 1 and "confirm_order" not in srv.calls
+    srv = FakeOrderServer(payment="PENDING")
+    with pytest.raises(gateway.OrderStatusUnknown):
+        run(lambda: gateway.SwiggyGateway(srv, "addr").place({}, confirmed=True, idempotency_key="k"))
+    assert "confirm_order" not in srv.calls
+
+
+def test_api_never_imports_or_builds_swiggy_gateway():
+    src = (ROOT / "src" / "api.py").read_text()
+    names = {n.id for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Name)}
+    names |= {a.name for n in ast.walk(ast.parse(src)) if isinstance(n, ast.ImportFrom) for a in n.names}
+    attrs = {n.attr for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Attribute)}
+    for forbidden in ("SwiggyGateway", "SwiggyOrderingClient"):
+        assert forbidden not in names | attrs and forbidden not in src
+    import src.api as api_mod
+    assert not hasattr(api_mod, "SwiggyGateway") and not hasattr(api_mod, "SwiggyOrderingClient")
+    from src.swiggy_client import ALLOWED_TOOLS
+    assert not (ALLOWED_TOOLS & gateway.ORDER_TOOLS)  # lock 1 still holds

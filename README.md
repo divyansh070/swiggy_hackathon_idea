@@ -30,7 +30,9 @@ Accuracy: [docs/accuracy_report.md](docs/accuracy_report.md)
 | Top-up sheet | **UPI · simulated**: no UPI app opens, no money moves |
 | "Never expires — stays normal Swiggy Money" | **Proposed** |
 | Gate (e.g. Rajendra Bhawan Gate) | A label mapped to a saved Swiggy address *index* in config; address text is never stored |
-| Orders, receipts | **Simulated**: our own ledger, no money anywhere |
+| Checkout (Pocket / UPI / COD), receipt | **Simulated**: `SimulatedGateway`; receipt says "SIMULATED — no order placed" |
+| Gate PINs, bag labels, tracking timeline | **Simulated** (timeline shaped like `track_food_order`) |
+| `SwiggyGateway` (real order flow) | Real code, **locked four ways**, tested only against a fake order server |
 | Proposed policy numbers (`config/hostelpool.json`) | **Proposed**, not Swiggy charges |
 | Placing orders, payments | **Never**: blocked in `.claude/settings.json` and by the app's tool allowlist |
 

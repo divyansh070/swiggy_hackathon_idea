@@ -94,6 +94,24 @@
     </form>
   </dialog>
 
+  <dialog id="checkout" aria-labelledby="checkout-h">
+    <form method="dialog">
+      <h3 id="checkout-h">Checkout</h3>
+      <p class="tag sim">Simulated — no order is placed</p>
+      <fieldset>
+        <legend>Pay with</legend>
+        <label class="switch"><input type="radio" name="pay" value="pocket" checked> Meal Pockets (each share)</label>
+        <label class="switch"><input type="radio" name="pay" value="upi"> UPI · simulated</label>
+        <label class="switch"><input type="radio" name="pay" value="cod"> Cash on delivery · simulated</label>
+      </fieldset>
+      <ul id="checkout-people" class="people"></ul>
+      <div class="row">
+        <button value="cancel" formnovalidate class="btn ghost">Back</button>
+        <button value="pay" class="btn">Confirm checkout</button>
+      </div>
+    </form>
+  </dialog>
+
   <footer class="foot">Built on Swiggy MCP · prototype: no real orders or payments</footer>
 
   <nav class="tabs" aria-label="Screens">

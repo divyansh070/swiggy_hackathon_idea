@@ -51,3 +51,20 @@ read/search/cart tools only; every cart was flushed and read back empty. No orde
 - UI polls every 2 s; a full pool whose timer ends is locked automatically.
 - LIVE (2 plans: Captain + lock): Pehli Rasoi, 4 × Normal thali; fee ladder 39 → 15 → 0; lock re-verify read
   ₹528 (fee-model estimate ₹555, the 5% margin); shares 4 × ₹132 = ₹528; no coupon; starter credit ₹15; cart flushed and verified empty.
+
+## H4 — Checkout, gate pickup & order gateway
+- `src/gateway.py`: `SimulatedGateway` (the only one the app builds) and `SwiggyGateway` implementing
+  get_payment_options → place_food_order → check_payment_status → confirm_order with explicit confirmation,
+  no blind retry (a timeout raises `OrderStatusUnknown`, never re-places), status read before confirming,
+  one idempotency key per pool.
+- The public manifest repo has no tool schemas (README only), so parameter names come from the tools/list
+  snapshot in docs/TOOLS.md; `place_food_order` is hidden by our deny list, so its argument and response
+  names are marked UNVERIFIED in the code.
+- Four locks: allowlist blocks order tools; `SwiggyGateway` and its own `SwiggyOrderingClient` need
+  `ORDERING_ENABLED=true`; a test fails if `src/api.py` names either class; and `SwiggyOrderingClient`
+  has no transport at all (raises even when enabled). Tested only against a fake order state machine
+  (success, payment failure, pending, timeout).
+- Checkout (anchor, explicit confirm): Pockets debited all-or-nothing (`pocket_debits.pool_id`), or UPI/COD
+  simulated with Pockets untouched; idempotent per pool; unique 4-digit gate PINs and bag labels
+  ("Bag 2/3 · Arpit · PIN 4821"); simulated tracking timeline (Placed → Preparing → Picked up → At gate),
+  sped up by `DEMO_SPEED`; DEMO_MODE "Simulate kitchen cancel" refunds every Pocket instantly (`pocket_credits` refund).

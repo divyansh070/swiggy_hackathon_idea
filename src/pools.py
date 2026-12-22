@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 
 from .ledger import LedgerError, NotFound, to_paise, to_rupees
 
-STATUSES = ("OPEN", "LOCKED", "CHECKED_OUT", "EXPIRED_UNDERFILLED", "RESOLVED", "CANCELLED")
+STATUSES = ("OPEN", "LOCKED", "CHECKED_OUT", "EXPIRED_UNDERFILLED", "RESOLVED", "CANCELLED", "KITCHEN_CANCELLED")
 MIN_FULL = 3  # a pool with fewer members when the timer ends is underfilled
 CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I/L
 
@@ -49,6 +49,14 @@ CREATE TABLE IF NOT EXISTS pool_members (
     seq          INTEGER NOT NULL,                      -- join order; anchor is 0
     PRIMARY KEY (pool_id, student_id)
 );
+CREATE TABLE IF NOT EXISTS pool_orders (
+    pool_id   INTEGER PRIMARY KEY REFERENCES pools(id),   -- one order per pool: idempotent checkout
+    order_ref TEXT NOT NULL,
+    method    TEXT NOT NULL CHECK (method IN ('pocket', 'upi', 'cod')),
+    status    TEXT NOT NULL CHECK (status IN ('SIMULATED', 'KITCHEN_CANCELLED')),
+    pins      TEXT NOT NULL,                               -- JSON {student_id: "4821"}
+    ts        TEXT NOT NULL
+);
 """
 
 
@@ -68,6 +76,14 @@ class PocketShort(PoolError):
 
 class OverCap(PoolError):
     pass
+
+
+class PocketsShort(PoolError):
+    """Checkout: someone's Pocket can't cover their share. Nothing was debited."""
+
+    def __init__(self, short: dict):
+        super().__init__("short: " + ", ".join(f"{n} ₹{v:g}" for n, v in short.items()))
+        self.short = short
 
 
 class PoolBook:
@@ -102,9 +118,21 @@ class PoolBook:
                 "address_index": p["address_index"], "slot": p["slot"], "created_at": p["created_at"],
                 "closes_at": p["closes_at"], "resolution": p["resolution"], "rolled_to": p["rolled_to"],
                 "invites": json.loads(p["invites"]), "live": json.loads(p["live"]) if p["live"] else None,
-                "starter_credit": to_rupees(p["starter_paise"]),
+                "starter_credit": to_rupees(p["starter_paise"]), "order": self._order(db, p),
                 "members": self._members(db, p["id"]), "removed": [
                     m for m in self._members(db, p["id"], all_=True) if m["status"] == "REMOVED_OOS"]}
+
+    def _order(self, db, p):
+        o = db.execute("SELECT * FROM pool_orders WHERE pool_id = ?", (p["id"],)).fetchone()
+        if o is None:
+            return None
+        pins = json.loads(o["pins"])
+        members = self._members(db, p["id"])
+        return {"order_ref": o["order_ref"], "method": o["method"], "status": o["status"], "ts": o["ts"],
+                "simulated": True,
+                "bags": [{"student_id": m["student_id"], "name": m["name"], "pin": pins[str(m["student_id"])],
+                          "label": f"Bag {i}/{len(members)} · {m['name']} · PIN {pins[str(m['student_id'])]}"}
+                         for i, m in enumerate(members, 1)]}
 
     def get(self, code: str) -> dict:
         """The pool, after applying a timer expiry that is due."""
@@ -300,6 +328,58 @@ class PoolBook:
             db.execute("UPDATE pools SET status = 'LOCKED', live = ?, starter_paise = starter_paise + ? WHERE id = ?",
                        (json.dumps(live), starter_p, p["id"]))
             return self._view(db, self._row(db, code))
+
+
+    def checkout(self, code: str, by: int, method: str, order_ref: str) -> dict:
+        """SIMULATED checkout. Pocket: debit every frozen share, all or nothing. UPI/COD: simulated external
+        payment, Pockets untouched. Each member gets a unique 4-digit gate PIN. Idempotent per pool."""
+        if method not in ("pocket", "upi", "cod"):
+            raise PoolError("method must be pocket, upi or cod")
+        with self.ledger._tx(write_lock=True) as db:
+            p = self._row(db, code)
+            if db.execute("SELECT 1 FROM pool_orders WHERE pool_id = ?", (p["id"],)).fetchone():
+                return {**self._view(db, p), "already_checked_out": True}
+            if by != p["anchor_id"]:
+                raise PoolError("only the anchor can check out")
+            if p["status"] != "LOCKED":
+                raise PoolClosed(f"pool {p['code']} is {p['status']}, lock it first")
+            members = self._members(db, p["id"])
+            shares = {m["student_id"]: to_paise(m["share"]) for m in members}
+            if method == "pocket":
+                bal = self.ledger._balances_paise(db, list(shares))
+                short = {m["name"]: to_rupees(shares[m["student_id"]] - bal[m["student_id"]])
+                         for m in members if shares[m["student_id"]] > bal[m["student_id"]]}
+                if short:
+                    raise PocketsShort(short)
+                for sid, sp in shares.items():
+                    self.ledger._debit(db, sid, sp, pool_id=p["id"])
+            pins, used = {}, set()
+            for sid in shares:
+                pin = f"{secrets.randbelow(9000) + 1000}"
+                while pin in used:
+                    pin = f"{secrets.randbelow(9000) + 1000}"
+                used.add(pin)
+                pins[str(sid)] = pin
+            db.execute("INSERT INTO pool_orders (pool_id, order_ref, method, status, pins, ts) VALUES (?, ?, ?, ?, ?, ?)",
+                       (p["id"], order_ref, method, "SIMULATED", json.dumps(pins), self.ledger._ts()))
+            db.execute("UPDATE pools SET status = 'CHECKED_OUT' WHERE id = ?", (p["id"],))
+            return {**self._view(db, self._row(db, code)), "already_checked_out": False}
+
+    def kitchen_cancel(self, code: str) -> dict:
+        """The kitchen cancelled (demo): every Pocket debit for this pool is refunded at once."""
+        with self.ledger._tx(write_lock=True) as db:
+            p = self._row(db, code)
+            if p["status"] != "CHECKED_OUT":
+                raise PoolClosed(f"pool {p['code']} is {p['status']}")
+            refunds = db.execute("SELECT student_id, SUM(amount) FROM pocket_debits WHERE pool_id = ? "
+                                 "GROUP BY student_id", (p["id"],)).fetchall()
+            for sid, amount in refunds:
+                if amount:
+                    self.ledger._credit(db, sid, amount, "refund", p["id"])
+            db.execute("UPDATE pools SET status = 'KITCHEN_CANCELLED' WHERE id = ?", (p["id"],))
+            db.execute("UPDATE pool_orders SET status = 'KITCHEN_CANCELLED' WHERE pool_id = ?", (p["id"],))
+            return {**self._view(db, self._row(db, code)),
+                    "refunds": {sid: to_rupees(a) for sid, a in refunds if a}}
 
 
 def seconds_left(pool: dict, now: datetime) -> int:
