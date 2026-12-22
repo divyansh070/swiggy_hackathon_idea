@@ -79,3 +79,29 @@ read/search/cart tools only; every cart was flushed and read back empty. No orde
 - Unit-economics calculator (`GET /unit-economics`, "Example model — assumptions editable"): defaults reproduce
   the deck (solo −₹15, pool trip +₹58, +₹14.50/meal for 4 × ₹140); the deck counts no delivery-fee revenue, so neither does the model. Tested.
 - A/B/C pilot explainer with where each KPI comes from.
+
+## H6 — Demo polish & final run
+- `python -m src.seed_demo`: Div ₹600, Arpit ₹600, Dhruv ₹400, Jay ₹120 at Rajendra Bhawan Gate; no pools, no orders.
+  Jay's ₹120 is deliberate: the demo shows the Pocket-shortfall → simulated top-up path.
+- Demo script (README) covered end to end by `test_demo_script_end_to_end` (FakeMarket, DEMO_MODE=1, DEMO_SPEED=10).
+- Mobile pass in headless Chrome at 360px and 430px (iframes, as desktop Chrome windows can't go below ~500px):
+  no horizontal overflow; tap targets ≥ 44px (chips, toggles, tabs); loading / empty / error states present.
+  Fixed a stray "null" rendered under the pool card.
+- README: mermaid diagram, MCP tools used and why, real-vs-simulated table, safety design, run commands, demo script.
+- Mistake caught and fixed: the screenshot server (fake Swiggy) wrote 3 fake bills into `data/cart_samples.jsonl`;
+  restored the file from git before committing. Fake-data servers must use a temp samples path.
+- Final LIVE accuracy run: 4 real plans finished, then Swiggy MCP started returning `-32603` on initialize
+  (3 attempts) → docs/BLOCKERS.md. `run_live` now stops early and keeps finished rows.
+
+## Totals
+- Tests: **131 passed** (`.venv/bin/pytest -q`, no network).
+- Live Swiggy calls: read/search/cart/coupon tools only; no order, payment or address tool was ever called
+  (denied in `.claude/settings.json`, outside the app's allowlist).
+- Live plans per milestone: H0 3, H2 4, H3 2, H6 5 (one interrupted) — all within the 15 cap.
+
+## Open issues
+- Confirm the Swiggy cart is empty after the interrupted H6 run, then rerun the accuracy matrix (see BLOCKERS.md).
+- No live coupon has applied yet: `fetch_food_coupons` returned an empty list for every cart we tried, so the
+  coupon path is proven only against the fake market.
+- `place_food_order` arguments in `SwiggyGateway` are unverified (the tool is hidden from us by design).
+- Pools are single-process (one `anyio.Lock`, `--workers 1`); multi-worker would need DB-level cart locking.

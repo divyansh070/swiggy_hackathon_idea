@@ -7,6 +7,43 @@ It never places an order or moves money.
 Spec: [docs/HOSTELPOOL_SPEC.md](docs/HOSTELPOOL_SPEC.md) · Tools: [docs/TOOLS.md](docs/TOOLS.md) ·
 Accuracy: [docs/accuracy_report.md](docs/accuracy_report.md)
 
+## How it works
+
+```mermaid
+flowchart LR
+  U[Student phone<br/>Pocket · Captain · Pool · Insights] -->|HTTP| API[FastAPI app<br/>src/api.py]
+  API --> L[(SQLite ledger<br/>Pockets · pools · simulated orders)]
+  API --> C[Pool Captain<br/>src/captain.py]
+  API --> P[Pool room<br/>src/pools.py]
+  API --> G[SimulatedGateway<br/>src/gateway.py]
+  C & P -->|allowlisted read/cart tools only| S[SwiggyFood client<br/>src/swiggy_client.py]
+  S -->|OAuth · MCP| SW[(Swiggy MCP<br/>food)]
+  G -.->|never: SwiggyGateway is locked| SW
+```
+
+1. **Meal Pocket**: a weekly budget envelope per student ("₹600 left ≈ 4 meals"). Swiggy holds no money for us.
+2. **Pool Captain**: "Veg ≤₹145" for four friends → one restaurant, a dish per friend within each cap, a real cart
+   and a real bill from Swiggy, live coupons tried, shares exact to the paisa. Then the cart is emptied.
+3. **Anchor Pool**: the Captain's pick opens a 15-minute room with a share link. Hostelmates join with a dish;
+   the Proposed delivery fee falls 1 = ₹39 → 2 = ₹15 → 3+ = ₹0. At lock the cart is rebuilt live on Swiggy.
+4. **Checkout (simulated)**: Pockets debited, gate PINs per bag, a simulated tracking timeline to the hostel gate.
+5. **Insights**: fees per person from real Swiggy bills, deck KPIs, editable unit economics.
+
+## Swiggy MCP tools used, and why
+
+| Tool | Why |
+|---|---|
+| `get_addresses` | First call of every live session; the gate maps to a saved address by index (no address text stored) |
+| `search_menu` | Captain: find dishes near the gate that fit each cap |
+| `search_restaurants` | Captain fallback when dish search is thin; open/closed status |
+| `get_restaurant_menu` | Restaurant open check; joiners' dish list (cached per pool) |
+| `get_food_cart` | Read the cart before touching it (must be empty), read the real bill, verify the flush |
+| `update_food_cart` | Build the real cart for the bill |
+| `flush_food_cart` | Always, in `finally`, then read back to confirm it is empty |
+| `fetch_food_coupons`, `apply_food_coupon` | Try live coupons (≤3), keep the best cart-reported discount |
+
+Everything else (order, payment, address create/delete, tracking of real orders) is outside the app's allowlist.
+
 ## What's real vs simulated
 
 | Part | Status |
@@ -39,10 +76,38 @@ Accuracy: [docs/accuracy_report.md](docs/accuracy_report.md)
 | Proposed policy numbers (`config/hostelpool.json`) | **Proposed**, not Swiggy charges |
 | Placing orders, payments | **Never**: blocked in `.claude/settings.json` and by the app's tool allowlist |
 
+## Safety design
+
+- **No orders, no money.** The app's MCP client (`src/swiggy_client.py`) has a hard allowlist; any other tool raises
+  before the network. Claude Code's `.claude/settings.json` denies the 17 order/payment/address tools.
+- **SwiggyGateway is locked four ways**: allowlist; `ORDERING_ENABLED=true` plus a separate client class;
+  a test fails if `src/api.py` names it; and its client has no transport. The app only builds `SimulatedGateway`.
+- **Cart hygiene**: read the cart first and stop if it isn't empty; flush in `finally` and verify by reading back.
+- **No personal data in git**: addresses are referenced by index; `docs/samples/`, `.tokens/`, `*.db` are gitignored.
+- **Money in paise integers**, `BEGIN IMMEDIATE` write locks, shares that sum exactly to the bill, idempotent checkout.
+- **Labels**: "Live from Swiggy" for anything read from Swiggy, "Proposed" for policy ideas, "Simulated" for the rest.
+
 ## Run
 
 ```bash
-.venv/bin/pytest -q
-.venv/bin/uvicorn src.api:create_app --factory --workers 1   # http://localhost:8000
-.venv/bin/python -m src.accuracy --runs 5                     # LIVE accuracy matrix (≤15 plans)
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/pytest -q                                    # 131 tests, no network
+.venv/bin/python -m src.seed_demo                      # Div ₹600, Arpit ₹600, Dhruv ₹400, Jay ₹120 at Rajendra Bhawan Gate
+DEMO_MODE=1 DEMO_SPEED=10 .venv/bin/uvicorn src.api:create_app --factory --workers 1   # http://localhost:8000
+.venv/bin/python -m src.accuracy --runs 5              # LIVE accuracy matrix (≤15 plans; cart must be empty)
 ```
+
+The first live call opens a Swiggy OAuth login in the browser (OTP); tokens are kept in `.tokens/` (gitignored).
+
+## Demo script (≈3 minutes, `DEMO_MODE=1 DEMO_SPEED=10`)
+
+1. **Pocket**: show four Pockets and "≈ N meals"; tap ₹800/wk for Div.
+2. **Captain**: pick Div, Arpit, Dhruv, Jay; type `Veg ≤₹145`; Ask. A real Swiggy bill, the coupon line, who pays what.
+   Jay shows short: that is the Pocket guardrail.
+3. **Start a pool as Div** → the pool room with a 90-second timer, Proposed fee ladder at ₹39, WhatsApp share card.
+4. **Simulate a hostelmate joining** ×2 → ladder falls to ₹15, then ₹0. The third join fails: Jay's Pocket is short.
+   Pocket tab → Top up Jay ₹200 (UPI · simulated) → back to Pool → simulate the join.
+5. Timer ends (or **Lock pool as Div**): the cart is rebuilt live on Swiggy, coupons tried, real bill, ₹15 starter credit.
+6. **Checkout (simulated)** → Meal Pockets → receipt "SIMULATED — no order placed", bag labels with gate PINs.
+7. Tracking runs to "At Rajendra Bhawan Gate". Optionally **Simulate kitchen cancel** → instant Pocket refunds.
+8. **Insights**: fees per person from real bills, same dish solo vs pool, KPIs, unit economics (−₹15 solo, +₹58 per pool trip).

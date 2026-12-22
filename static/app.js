@@ -553,7 +553,7 @@ function renderPool() {
       } }, "Copy link")),
     p.rolled_to && h("p", { class: "save" }, `Rolled into pool ${p.rolled_to}. `,
       h("button", { type: "button", class: "btn ghost", onclick: () => openPool(p.rolled_to) }, "Open it")),
-    actions), p.order && renderOrder(p));
+    actions), p.order ? renderOrder(p) : "");
   if (p.joins_open) renderJoin(p, box);
 }
 

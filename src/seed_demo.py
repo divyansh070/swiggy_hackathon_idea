@@ -1,7 +1,7 @@
-"""Reset the demo: wipe the ledger DB and add four students with simulated top-ups, no orders.
+"""Reset the demo: wipe the ledger DB and add four hostelmates with simulated Pocket top-ups, no pools or orders.
 
 python -m src.seed_demo
-Only data/meal_credit.db is touched. data/cart_samples.jsonl (real Swiggy bills, used by
+Only data/hostelpool.db is touched. data/cart_samples.jsonl (real Swiggy bills, used by
 Insights) and data/tax_model.json are kept.
 """
 import argparse
@@ -9,7 +9,9 @@ from pathlib import Path
 
 from .ledger import DB_PATH, Ledger
 
-DEMO_STUDENTS = [("Div", 300), ("Arpit", 200), ("Dhruv", 200), ("Jay", 150)]
+GATE = "Rajendra Bhawan Gate"
+# Jay's ₹120 can't cover a pool meal: the demo shows the Pocket-shortfall path
+DEMO_STUDENTS = [("Div", 600), ("Arpit", 600), ("Dhruv", 400), ("Jay", 120)]
 
 
 def seed(db_path: Path = DB_PATH) -> list:
@@ -18,7 +20,7 @@ def seed(db_path: Path = DB_PATH) -> list:
         p.unlink(missing_ok=True)
     ledger = Ledger(db_path)
     for name, amount in DEMO_STUDENTS:
-        ledger.top_up(ledger.add_student(name)["id"], amount)  # a real (simulated) top-up row
+        ledger.top_up(ledger.add_student(name, weekly_amount=amount, gate=GATE)["id"], amount)  # a real (simulated) top-up row
     return ledger.balances()
 
 
@@ -29,7 +31,7 @@ def main(argv=None, db_path: Path = DB_PATH, out=print):
     out(f"Reset {db_path}")
     for b in balances:
         out(f"  {b['name']:<6} ₹{b['balance']:g}")
-    out(f"  total  ₹{sum(b['balance'] for b in balances):g} · no plans, no orders")
+    out(f"  total  ₹{sum(b['balance'] for b in balances):g} · gate {GATE} · no pools, no orders")
     return balances
 
 

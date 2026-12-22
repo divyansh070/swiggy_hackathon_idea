@@ -721,3 +721,60 @@ def test_insights_kpis_from_pool_lifecycle(hp):
     assert k["unit_economics"]["pool"]["per_trip"] == 58
     assert k["coupons"]["live_carts_checked"] >= 2 and k["coupons"]["applied"] == 0
     assert k["real_bills"]["by_party_size"]  # from the fixture's sample bills
+
+
+# --- H6: the demo script, end to end on the seeded data ------------------------------------
+
+def test_demo_script_end_to_end(hp, tmp_path):
+    from src import seed_demo
+    _, _, clock, _, pol = hp
+    db = tmp_path / "demo.db"
+    seed_demo.main([], db, lambda *_: None)
+    fake = FakeMarket()
+
+    @asynccontextmanager
+    async def cf():
+        yield fake
+    c = TestClient(create_app(Ledger(db, now=clock), cf, samples_path=tmp_path / "s.jsonl", fee_model=lambda: MODEL,
+                              policy=lambda: pol, demo_mode=True, demo_speed=10))
+    ids = {b["name"]: b["id"] for b in c.get("/balances").json()}
+    assert c.put(f"/pockets/{ids['Div']}", json={"weekly_amount": 800}).status_code == 200      # 1 Set Pocket
+    plan = c.post("/captain", json={"members": [{"id": i, "cap": 145} for i in ids.values()],    # 2 Ask Captain
+                                    "text": "Veg ≤₹145"}).json()
+    assert len(plan["members"]) == 4 and all(m["price"] <= 145 for m in plan["members"])
+    pool = c.post("/pools", json={"plan_id": plan["plan_id"]}).json()                            # 3 Start pool
+    assert pool["share"]["whatsapp"] and pool["seconds_left"] == 90                              # 4 share card
+    code = pool["code"]
+    assert c.post(f"/pools/{code}/simulate-join").status_code == 200                              # 5 joins
+    assert c.post(f"/pools/{code}/simulate-join").status_code == 200
+    short = c.post(f"/pools/{code}/simulate-join")
+    assert short.json()["detail"]["code"] == "pocket_short"                                       # Jay ₹120
+    c.post("/topup", json={"student_id": ids["Jay"], "amount": 200})
+    full = c.post(f"/pools/{code}/simulate-join").json()
+    assert len(full["members"]) == 4 and full["fee_ladder"]["fee"] == 0
+    clock.t += timedelta(seconds=90)
+    assert c.get(f"/pools/{code}").json()["lock_due"]
+    locked = c.post(f"/pools/{code}/lock", json={"student_id": ids["Div"]}).json()               # 6 coupon + lock
+    assert locked["status"] == "LOCKED" and locked["starter"]["credited"] == 15
+    out = c.post(f"/pools/{code}/checkout", json={"student_id": ids["Div"], "confirm": True}).json()  # 7 checkout
+    assert out["receipt"] == "SIMULATED — no order placed" and len(out["order"]["bags"]) == 4   # 8 gate PINs
+    assert out["tracking"]["simulated"]                                                         # 9 tracking
+    k = c.get("/insights").json()                                                               # 10 Insights
+    assert k["kpis"]["avg_orders_per_pool"]["value"] == 4
+    assert fake.added is None and not any(t in fake.calls for t in gateway.ORDER_TOOLS)
+
+
+def test_accuracy_run_keeps_finished_rows_when_the_server_dies(monkeypatch, tmp_path):
+    from src import accuracy, planner as pl
+    good = {"restaurant": {"id": "R", "name": "R"}, "bill": {"to_pay": 1}}
+    calls = []
+
+    async def fake_plan(*a, **k):
+        calls.append(1)
+        if len(calls) == 2:
+            raise ConnectionError("server down")
+        return good
+    monkeypatch.setattr(pl, "plan", fake_plan)
+    monkeypatch.setattr(accuracy, "check_plan", lambda res, model: {k: True for k in accuracy.CHECKS} | {"fee_model_error": 0})
+    rows = anyio.run(lambda: accuracy.run_live(None, 5, 0, log=lambda *_: None, samples_path=tmp_path / "s"))
+    assert len(calls) == 2 and "checks" in rows[0] and rows[1]["error"] == "stopped: ConnectionError"

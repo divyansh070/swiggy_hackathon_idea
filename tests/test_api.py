@@ -338,10 +338,11 @@ def test_seed_demo_wipes_and_seeds(tmp_path):
     seed_demo.main([], db, lines.append)
     led = Ledger(db)
     assert [(b["name"], b["balance"]) for b in led.balances()] == \
-        [("Div", 300.0), ("Arpit", 200.0), ("Dhruv", 200.0), ("Jay", 150.0)]
+        [("Div", 600.0), ("Arpit", 600.0), ("Dhruv", 400.0), ("Jay", 120.0)]
+    assert {b["gate"] for b in led.balances()} == {"Rajendra Bhawan Gate"}
     assert led.rows("plans") == [] and led.orders() == []
-    assert [t["amount"] for t in led.rows("pocket_topups")] == [30000, 20000, 20000, 15000]  # paise
-    assert "total  ₹850" in "\n".join(lines)
+    assert [t["amount"] for t in led.rows("pocket_topups")] == [60000, 60000, 40000, 12000]  # paise
+    assert "total  ₹1720" in "\n".join(lines)
 
 
 def test_tab_icons_are_svg_and_wallet_shows_total(env):

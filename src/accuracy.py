@@ -104,6 +104,10 @@ async def run_live(client, runs: int, address_index: int, log=print, samples_pat
         except (NoFit, ValueError, RuntimeError) as e:
             rows.append({"label": label, "people": people, "error": type(e).__name__})
             continue
+        except Exception as e:  # the server itself failed: keep what's done, stop spending live calls
+            rows.append({"label": label, "people": people, "error": f"stopped: {type(e).__name__}"})
+            log(f"Stopping early: {e!r}. Check the Swiggy cart is empty before the next run.")
+            break
         rows.append({"label": label, "people": people, "restaurant": res["restaurant"]["name"],
                      "to_pay": res["bill"]["to_pay"], "checks": check_plan(res, model)})
     return rows
