@@ -54,9 +54,9 @@ def test_accuracy_runner_never_works_around_a_full_cart(tmp_path):
 
 def test_policy_config_has_every_proposed_number():
     p = load_policy()
-    assert p["delivery_fee_by_pool_size"] == {"1": "standard", "2": 15, "3": 0}
+    assert p["delivery_fee_by_pool_size"] == {"1": "standard", "2": 10, "3": 0}
     assert p["per_meal_cap_for_free_delivery"] == 199 and p["anchor_starter_credit"] == 15
-    assert p["pocket_presets"] == [600, 800, 1000] and p["pool_window_minutes"] == 15
+    assert p["pocket_presets"] == [500, 800] and p["pocket_default"] == 500 and p["pool_window_minutes"] == 15
 
 
 # --- H1: Meal Pocket -----------------------------------------------------------------------
@@ -137,7 +137,7 @@ def test_pocket_rejects_unknown_gate_and_bad_amounts(hp):
 
 def test_config_exposes_proposed_numbers_and_gates_not_address_indexes(hp):
     cfg = hp[0].get("/config").json()
-    assert cfg["label"] == "Proposed" and cfg["gates"] == [GATE] and cfg["pocket_presets"] == [600, 800, 1000]
+    assert cfg["label"] == "Proposed" and cfg["gates"] == [GATE] and cfg["pocket_presets"] == [500, 800]
 
 
 def test_credits_are_ledger_rows_in_paise(hp):
@@ -334,10 +334,10 @@ def start_pool(c, ids, caps=(145, 120, 160, 140), text="veg thali"):
 
 def test_fee_ladder_is_proposed_and_needs_every_meal_within_199():
     pol = load_policy()
-    assert [delivery_fee(pol, n, [140] * n, 29)["fee"] for n in (1, 2, 3, 4, 6)] == [29, 15, 0, 0, 0]
+    assert [delivery_fee(pol, n, [140] * n, 29)["fee"] for n in (1, 2, 3, 4, 6)] == [29, 10, 0, 0, 0]
     assert delivery_fee(pol, 1, [140])["fee"] is None  # standard: unknown until Swiggy's bill is read
-    assert delivery_fee(pol, 1, [140], 29)["text"] == "Delivery ₹29 now, ₹15 at 2"
-    assert delivery_fee(pol, 2, [140, 130], 29)["text"] == "Delivery ₹15 now, free at 3"
+    assert delivery_fee(pol, 1, [140], 29)["text"] == "Delivery ₹29 now, ₹10 at 2"
+    assert delivery_fee(pol, 2, [140, 130], 29)["text"] == "Delivery ₹10 now, free at 3"
     assert delivery_fee(pol, 3, [140, 130, 150], 29)["text"] == "Delivery free"
     free_kitchen = delivery_fee(pol, 1, [140], 0)
     assert [st["fee"] for st in free_kitchen["ladder"]] == [0, 0, 0] and free_kitchen["text"] == "Delivery free now, free at 2"
@@ -367,7 +367,7 @@ def test_pool_from_captain_join_share_and_ladder_falls(hp):
     fees.append(p["fee_ladder"]["fee"])
     p = c.post(f"/pools/{code}/join", json={"student_id": ids[2], "menu_item_id": "12"}).json()
     fees.append(p["fee_ladder"]["fee"])
-    assert real_delivery == 29 and fees == [29, 15, 0] and p["fee_ladder"]["ladder"][2]["current"]
+    assert real_delivery == 29 and fees == [29, 10, 0] and p["fee_ladder"]["ladder"][2]["current"]
     assert p["fee_ladder"]["text"] == "Delivery free"
     assert fake.calls.count("get_restaurant_menu") <= 4  # menu cached for the pool (captain check + 1 read)
     assert c.get(f"/p/{code}").status_code == 200 and "HostelPool" in c.get(f"/p/{code}").text
@@ -690,8 +690,8 @@ def test_unit_economics_defaults_reproduce_the_final_deck_table():
     ue = {k: v for k, v in pol["unit_economics"].items() if not k.startswith("_")}
     r = metrics.unit_economics(**ue)
     assert [x["delivery_cost"] for x in r["rows"]] == [68, 36, 25, 20]
-    assert [x["contribution"] for x in r["rows"]] == [-2, 16, 9, 15]
-    assert [x["per_100_food"] for x in r["rows"]] == [-1.4, 11.2, 6.2, 10.9]
+    assert [x["contribution"] for x in r["rows"]] == [-2, 11, 9, 15]
+    assert [x["per_100_food"] for x in r["rows"]] == [-1.4, 8.2, 6.2, 10.9]
     assert pol["unit_economics"]["_fitted"] == ["standard_delivery", "other_costs"]
     with pytest.raises(ValueError):
         metrics.unit_economics(meal_price=0)
@@ -700,7 +700,7 @@ def test_unit_economics_defaults_reproduce_the_final_deck_table():
 def test_unit_economics_endpoint_is_editable(hp):
     c = hp[0]
     d = c.get("/unit-economics").json()
-    assert [x["contribution"] for x in d["rows"]] == [-2, 16, 9, 15] and d["fitted"]
+    assert [x["contribution"] for x in d["rows"]] == [-2, 11, 9, 15] and d["fitted"]
     r = c.get("/unit-economics", params={"extra_order_cost": 0, "other_costs": 0}).json()
     assert [x["delivery_cost"] for x in r["rows"]] == [68, 34, 23, 17] and r["inputs"]["meal_price"] == 140
     assert c.get("/unit-economics", params={"commission_rate": 2}).status_code == 422
@@ -730,7 +730,7 @@ def test_insights_kpis_from_pool_lifecycle(hp):
     assert kp["avg_orders_per_pool"]["value"] == 4 and kp["avg_orders_per_pool"]["target"] == "≥ 2.8"
     assert kp["pool_fill_rate"]["value"] == 0.5 and kp["unfilled_cancel_rate"]["value"] == 0.5
     assert kp["share_of_orders_le_199"]["value"] == 1.0 and kp["topups_per_student_per_week"]["value"] == 1.0
-    assert [x["contribution"] for x in k["unit_economics"]["rows"]] == [-2, 16, 9, 15]
+    assert [x["contribution"] for x in k["unit_economics"]["rows"]] == [-2, 11, 9, 15]
     assert k["coupons"]["live_carts_checked"] >= 2 and k["coupons"]["applied"] == 0
     assert k["real_bills"]["by_party_size"]  # from the fixture's sample bills
 
@@ -889,27 +889,24 @@ def test_seeded_demo_pool_mixes_dishes_from_one_kitchen(hp, tmp_path):
     assert locked["status"] == "LOCKED" and len(locked["members"]) == 3
 
 
-def test_late_deliveries_guardrail_from_simulated_deliveries(hp):
+def test_simulated_arrivals_vary_for_tracking_but_feed_no_kpi(hp):
     from src.gateway import arrival_minutes, tracking
     spread = load_policy()["simulated_delivery"]
-    draws = [arrival_minutes(f"SIM-{i}", spread) for i in range(4000)]
-    assert min(draws) >= 18 and max(draws) <= 40 and len(set(draws)) > 100       # a spread, not a constant
+    draws = [arrival_minutes(f"SIM-{i}", spread) for i in range(2000)]
+    assert min(draws) >= 18 and max(draws) <= 40 and len(set(draws)) > 100
     assert arrival_minutes("SIM-1", spread) == arrival_minutes("SIM-1", spread)   # seeded per order
-    late = sum(d > 30 for d in draws) / len(draws)
-    assert abs(late - 0.303) < 0.03  # triangular(18, 40, 25): P(> 30) = 10² / (22 × 15) ≈ 30%
-    t = tracking("SIM-1", "G", T0, T0 + timedelta(hours=1), 1, 30, spread)
-    assert t["arrivalMinutes"] == arrival_minutes("SIM-1", spread) and t["late"] == (t["arrivalMinutes"] > 30)
+    t = tracking("SIM-1", "G", T0, T0 + timedelta(hours=1), 1, spread)
+    assert t["arrivalMinutes"] == arrival_minutes("SIM-1", spread) and "late" not in t
     assert [s["at"] for s in t["steps"]] == sorted(s["at"] for s in t["steps"])
     c, fake, clock, ledger = pool_env(hp, speed=10)
-    ids = create_four(c, balances=(900, 900, 900, 900))
-    assert c.get("/insights").json()["kpis"]["late_deliveries"]["value"] is None
-    refs = []
-    for _ in range(4):
-        code = locked_pool(c, ids)["code"]
-        refs.append(c.post(f"/pools/{code}/checkout", json={"student_id": ids[0], "confirm": True}).json()["order"]["order_ref"])
+    ids = create_four(c)
+    code = locked_pool(c, ids)["code"]
+    c.post(f"/pools/{code}/checkout", json={"student_id": ids[0], "confirm": True})
     clock.t += timedelta(minutes=4.1)
-    k = c.get("/insights").json()["kpis"]["late_deliveries"]
-    expect = sum(arrival_minutes(r, spread) > 30 for r in refs) / 4
-    assert k["orders"] == 4 and k["value"] == expect and k["label"] == "Simulated deliveries"
-    assert k["target"] == "< 5%" and "seeded draw of 18–40 min" in k["source"]
+    k = c.get("/insights").json()
+    assert "late_deliveries" not in k["kpis"]
+    assert k["pilot_guardrails"] == [{"name": "Late deliveries", "target": "< 5%", "text":
+                                      "Late deliveries < 5% — measured in the pilot (no real deliveries in this prototype)"}]
+    js = c.get("/static/app.js").text
+    assert "late_deliveries" not in js and "pilot_guardrails" in js
 

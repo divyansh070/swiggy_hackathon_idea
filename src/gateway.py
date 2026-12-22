@@ -110,10 +110,10 @@ class SwiggyGateway:
 
 
 def tracking(order_ref: str, gate: str, placed_at: datetime, now: datetime, speed: float = 1.0,
-             promised_minutes: float = 30, spread: dict | None = None) -> dict:
-    """A SIMULATED tracking timeline, shaped like track_food_order's (status + ETA + steps). The gate arrival is
-    drawn per order from `spread` (fixed 25 min without one); steps scale with it. `late`: arrival after the
-    promised time (for the late-deliveries guardrail). Times are divided by DEMO_SPEED."""
+             spread: dict | None = None) -> dict:
+    """A SIMULATED tracking timeline for the tracking screen only, shaped like track_food_order's (status +
+    ETA + steps). The gate arrival is drawn per order from `spread` (fixed 25 min without one); steps scale
+    with it. Times are divided by DEMO_SPEED. Never used for a KPI."""
     arrive = arrival_minutes(order_ref, spread) if spread else TRACK_STEPS[-1][2]
     scale = arrive / TRACK_STEPS[-1][2]
     steps, current = [], None
@@ -125,8 +125,6 @@ def tracking(order_ref: str, gate: str, placed_at: datetime, now: datetime, spee
         if done:
             current = code
     at_gate = placed_at + timedelta(minutes=arrive / speed)
-    promised = placed_at + timedelta(minutes=promised_minutes / speed)
     eta = max(0, round((at_gate - now).total_seconds() / 60, 1))
     return {"orderId": order_ref, "status": current, "etaMinutes": eta, "steps": steps, "simulated": True,
-            "arrivalMinutes": arrive, "promisedMinutes": promised_minutes,
-            "promisedBy": promised.isoformat(timespec="seconds"), "late": arrive > promised_minutes}
+            "arrivalMinutes": arrive}

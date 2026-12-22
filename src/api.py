@@ -43,7 +43,7 @@ def fail(status: int, code: str, message: str, **extra):
 
 class StudentIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    weekly_amount: float = Field(default=0, ge=0, le=MAX_TOP_UP)
+    weekly_amount: float | None = Field(default=None, ge=0, le=MAX_TOP_UP)  # None: config pocket_default
     gate: str | None = Field(default=None, max_length=80)
 
 
@@ -184,7 +184,8 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
     @app.post("/students", status_code=201)
     def add_student(body: StudentIn):
         check_gate(body.gate)
-        return ledger_call(ledger.add_student, body.name, body.weekly_amount, body.gate)
+        weekly = policy()["pocket_default"] if body.weekly_amount is None else body.weekly_amount
+        return ledger_call(ledger.add_student, body.name, weekly, body.gate)
 
     @app.get("/pockets")
     def pockets():
@@ -334,20 +335,7 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
         o = pool["order"]
         pol = policy()
         return tracking(o["order_ref"], pool["gate"], datetime.fromisoformat(o["ts"]), now, demo_speed,
-                        pol["promised_delivery_minutes"], pol["simulated_delivery"])
-
-    def late_deliveries():
-        """Guardrail KPI from SIMULATED tracking: of the orders that reached the gate, how many after the promise."""
-        now = ledger.now()
-        done = [t for t in (track(ledger_call(book.get, p["code"]), now) for p in book.rows()
-                            if p["status"] == "CHECKED_OUT") if t["status"] == "AT_GATE"]
-        late = sum(t["late"] for t in done)
-        sd = policy()["simulated_delivery"]
-        return {"value": round(late / len(done), 4) if done else None, "target": "< 5%", "orders": len(done),
-                "label": "Simulated deliveries",
-                "source": "Simulated deliveries: each order's gate arrival is a seeded draw of "
-                          f"{sd['min_minutes']}–{sd['max_minutes']} min (most often {sd['mode_minutes']}), "
-                          f"late if after the promised {policy()['promised_delivery_minutes']} min"}
+                        pol["simulated_delivery"])
 
     def open_pools():
         return book.open_by_restaurant()
@@ -670,8 +658,13 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
         seen += [json.loads(p["live"]).get("coupon") for p in book.rows() if p["live"]]
         coupons = [c for c in seen if c]
         return {
-            "kpis": {**metrics.pool_kpis(book.rows(), book.member_rows(), ledger.rows("pocket_topups"),
-                                         len(ledger.rows("students"))), "late_deliveries": late_deliveries()},
+            "kpis": metrics.pool_kpis(book.rows(), book.member_rows(), ledger.rows("pocket_topups"),
+                                      len(ledger.rows("students"))),
+            # Deck guardrail, no number: no real deliveries in this prototype, and no KPI is computed from
+            # simulated delivery data
+            "pilot_guardrails": [
+                {"name": "Late deliveries", "target": "< 5%",
+                 "text": "Late deliveries < 5% — measured in the pilot (no real deliveries in this prototype)"}],
             "real_bills": metrics.real_bill_fees(samples),
             "worked_example": metrics.worked_example(samples),
             "coupons": {"live_carts_checked": len(seen), "applied": len(coupons),

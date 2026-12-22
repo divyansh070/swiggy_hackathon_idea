@@ -242,7 +242,7 @@ def test_student_by_name_and_unique_names(env):
     c, *_ = env
     a = student(c, "Asha", 120)
     r = c.get("/students/by-name", params={"name": "  asha "})
-    assert r.status_code == 200 and r.json() == {"id": a, "name": "Asha", "balance": 120.0, "weekly_amount": 0.0, "gate": None}
+    assert r.status_code == 200 and r.json() == {"id": a, "name": "Asha", "balance": 120.0, "weekly_amount": 500.0, "gate": None}
     r = c.get("/students/by-name", params={"name": "nobody"})
     assert r.status_code == 404 and r.json()["detail"]["code"] == "not_found"
     r = c.post("/students", json={"name": "ASHA "})
@@ -338,11 +338,11 @@ def test_seed_demo_wipes_and_seeds(tmp_path):
     seed_demo.main([], db, lines.append)
     led = Ledger(db)
     assert [(b["name"], b["balance"]) for b in led.balances()] == \
-        [("Div", 600.0), ("Arpit", 600.0), ("Dhruv", 400.0), ("Jay", 120.0)]
+        [("Div", 500.0), ("Arpit", 500.0), ("Dhruv", 500.0), ("Jay", 120.0)]
     assert {b["gate"] for b in led.balances()} == {"Rajendra Bhawan Gate"}
     assert led.rows("plans") == [] and led.orders() == []
-    assert [t["amount"] for t in led.rows("pocket_topups")] == [60000, 60000, 40000, 12000]  # paise
-    assert "total  ₹1720" in "\n".join(lines)
+    assert [t["amount"] for t in led.rows("pocket_topups")] == [50000, 50000, 50000, 12000]  # paise
+    assert "total  ₹1620" in "\n".join(lines)
 
 
 def test_tab_icons_are_svg_and_wallet_shows_total(env):

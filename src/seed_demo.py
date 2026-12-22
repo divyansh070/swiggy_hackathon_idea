@@ -13,7 +13,7 @@ GATE = "Rajendra Bhawan Gate"
 # Three friends at one gate, plus Jay, whose ₹120 can't cover a pool meal (the Pocket-shortfall demo).
 # Dishes come live from Swiggy: the anchor asks the Captain, and DEMO_MODE joins add different dishes from
 # the same kitchen around ₹130–150 (config demo.join_price_range), like the deck's ₹187 solo → ~₹155 pooled.
-DEMO_STUDENTS = [("Div", 600), ("Arpit", 600), ("Dhruv", 400), ("Jay", 120)]
+DEMO_STUDENTS = [("Div", 500), ("Arpit", 500), ("Dhruv", 500), ("Jay", 120)]
 
 
 def seed(db_path: Path = DB_PATH) -> list:

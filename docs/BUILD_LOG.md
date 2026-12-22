@@ -167,3 +167,20 @@ the deck's < 5% guardrail. The parameters were not tuned toward the target; chan
 or `promised_delivery_minutes` in config to model a different fleet.
 The other Insights KPIs are computed from what happens in the app (pools, joins, top-ups, dish prices), so
 none was constant by construction; they are unchanged.
+
+## Final deck, revision 2
+- **Delivery ladder:** alone = Swiggy's real standard charge, 2 orders = ₹10 (was ₹15), 3+ = free; "Delivery ₹10 now,
+  free at 3". Still capped at the standard charge.
+- **Meal Pocket:** presets ₹500 and ₹800 a week; new hostelmates default to ₹500 (`pocket_default`). With the
+  real sample bills (median ₹134.33 per person) ₹500 reads "₹500 left, about 3 meals".
+- **Unit economics:** the deck's 2-order row is now +₹11 / 8.2 per ₹100. The same fitted model reproduces the
+  whole new table with only `pair_delivery` changed to ₹10 (32.2 + 15/1.18 + 10/1.18 − 5.90 − 36 = +₹11.49 →
+  +₹11, 8.2): alone −₹2/−1.4, 2 +₹11/8.2, 3 +₹9/6.2, 4 +₹15/10.9. The two fitted inputs (other cost ₹5.90,
+  alone delivery fee ₹31.90) are unchanged and still not from the deck. Tested.
+- **Late deliveries:** removed from Insights KPIs. The pilot section lists "Late deliveries < 5% — measured in
+  the pilot (no real deliveries in this prototype)" with no number. Rule: no KPI value is computed purely from
+  simulated delivery data. The seeded 18–40 min arrival draw stays, for the tracking screen only; the `late`
+  flag, promised time and `promised_delivery_minutes` are gone. The other KPIs come from pools, joins,
+  top-ups and dish prices, not delivery data.
+- **Demo seed:** Div ₹500, Arpit ₹500, Dhruv ₹500, Jay ₹120 (the shortfall demo).
+- Tests: **138 passed**. No live Swiggy calls.

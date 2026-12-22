@@ -103,7 +103,7 @@ async function loadStudents() {
   renderChips();
 }
 
-const meals = (n) => `≈ ${n} ${n === 1 ? "meal" : "meals"}`;
+const meals = (n) => `about ${n} ${n === 1 ? "meal" : "meals"}`;
 
 function renderWallet() {
   const total = Math.round(state.students.reduce((t, s) => t + s.balance, 0) * 100) / 100;
@@ -122,7 +122,7 @@ function renderWallet() {
     const presets = state.cfg.pocket_presets;
     list.append(h("li", { class: "card student" },
       h("div", { class: "top-line" }, h("h3", {}, s.name), h("span", { class: "balance" }, rupees(s.balance))),
-      h("div", { class: "meta" }, h("span", { class: "meals" }, `${rupees(s.balance)} left ${meals(s.meals_left)}`),
+      h("div", { class: "meta" }, h("span", { class: "meals" }, `${rupees(s.balance)} left, ${meals(s.meals_left)}`),
         ` · weekly ${s.weekly_amount ? rupees(s.weekly_amount) : "not set"}`, s.gate ? ` · ${s.gate}` : ""),
       h("div", { class: "chips", role: "group", "aria-label": `Weekly Pocket for ${s.name}` },
         presets.map((amt) => h("button", {
@@ -748,9 +748,7 @@ async function loadInsights() {
         kpi(pct(k.pool_fill_rate.value), "Pool fill rate (3+ and locked)"),
         kpi(pct(k.unfilled_cancel_rate.value), "Unfilled-cancel rate", k.unfilled_cancel_rate.target),
         kpi(num(k.topups_per_student_per_week.value), "Pocket top-ups / student / week"),
-        kpi(pct(k.share_of_orders_le_199.value), "Orders ≤ ₹199"),
-        kpi(pct(k.late_deliveries.value), `Late deliveries · ${k.late_deliveries.label} (${k.late_deliveries.orders})`,
-          k.late_deliveries.target)),
+        kpi(pct(k.share_of_orders_le_199.value), "Orders ≤ ₹199")),
       h("div", { class: "card" },
         h("p", { class: "headline" }, times ? `Eat together, pay up to ${times}× less in fees` : "Fees per person by party size"),
         h("p", { class: "hint" }, live()),
@@ -769,7 +767,9 @@ async function loadInsights() {
           h("li", {}, h("strong", {}, "C · Pocket + Anchor Pools + Captain: "), "the full HostelPool loop.")),
         h("p", { class: "hint" }, "Where each KPI comes from: orders/pool and fill rate from pool lifecycle events; " +
           "unfilled-cancel rate from timer outcomes; top-ups from Pocket ledger rows; ≤₹199 share from pool items; " +
-          "fees per person from Swiggy's real bills (get_food_cart). Compare C vs B vs A per hostel per week.")),
+          "fees per person from Swiggy's real bills (get_food_cart). Compare C vs B vs A per hostel per week."),
+        h("h3", {}, "Pilot guardrails"),
+        h("ul", { class: "alts" }, m.pilot_guardrails.map((g) => h("li", {}, g.text)))),
     );
   } catch (e) {
     body.replaceChildren(h("div", { class: "alert" }, friendly(e)));

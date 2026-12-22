@@ -1,21 +1,21 @@
 {
   "pool_window_minutes": 15,
-  "delivery_fee_by_pool_size": {"1": "standard", "2": 15, "3": 0},
+  "delivery_fee_by_pool_size": {"1": "standard", "2": 10, "3": 0},
   "per_meal_cap_for_free_delivery": 199,
   "anchor_starter_credit": 15,
   "starter_credit_min_joiners": 2,
-  "pocket_presets": [600, 800, 1000],
+  "pocket_presets": [500, 800],
+  "pocket_default": 500,
   "typical_meal_price": 140,
   "slots": {"dinner": ["19:00", "23:00"], "late_night": ["23:00", "02:00"]},
   "unit_economics": {
     "meal_price": 140, "commission_rate": 0.23, "trip_cost": 68, "extra_order_cost": 4,
-    "platform_fee": 15, "gst_rate": 0.18, "standard_delivery": 31.9, "pair_delivery": 15,
+    "platform_fee": 15, "gst_rate": 0.18, "standard_delivery": 31.9, "pair_delivery": 10,
     "starter_credit": 15, "other_costs": 5.9,
     "_fitted": ["standard_delivery", "other_costs"]
   },
   "gates": {"Rajendra Bhawan Gate": 0},
   "gate_pickup_points": {"Rajendra Bhawan Gate": "Gate 2"},
   "demo": {"join_price_range": [130, 150]},
-  "promised_delivery_minutes": 30,
   "simulated_delivery": {"min_minutes": 18, "mode_minutes": 25, "max_minutes": 40, "seed": "hostelpool-demo"}
 }

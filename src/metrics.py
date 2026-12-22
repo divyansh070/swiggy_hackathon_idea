@@ -105,7 +105,7 @@ UE_FIELDS = ("meal_price", "commission_rate", "trip_cost", "extra_order_cost", "
 
 
 def unit_economics(meal_price=140, commission_rate=0.23, trip_cost=68, extra_order_cost=4, platform_fee=15,
-                   gst_rate=0.18, standard_delivery=31.9, pair_delivery=15, starter_credit=15, other_costs=5.9,
+                   gst_rate=0.18, standard_delivery=31.9, pair_delivery=10, starter_credit=15, other_costs=5.9,
                    sizes=(1, 2, 3, 4), fitted=()) -> dict:
     """EXAMPLE MODEL (final deck, slide 4), assumptions editable. Per order, for a pool of n from one kitchen
     to one gate:
@@ -113,7 +113,7 @@ def unit_economics(meal_price=140, commission_rate=0.23, trip_cost=68, extra_ord
       contribution  = commission_rate × meal + (platform fee + delivery fee paid) / (1 + GST)
                       − starter credit share (15 / n, pools of 3+) − other_costs − delivery cost
     The deck gives meal, commission and the trip cost but not this formula; standard_delivery and other_costs
-    are back-solved so the defaults reproduce its table (−₹2, +₹16, +₹9, +₹15). See BUILD_LOG."""
+    are back-solved so the defaults reproduce its table (−₹2, +₹11, +₹9, +₹15). See BUILD_LOG."""
     if meal_price <= 0 or not 0 <= commission_rate <= 1 or gst_rate < 0:
         raise ValueError("meal_price > 0, 0 <= commission_rate <= 1, gst_rate >= 0")
     rows = []
