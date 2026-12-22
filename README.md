@@ -68,7 +68,7 @@ Everything else (order, payment, address create/delete, tracking of real orders)
 | Top-up sheet | **UPI · simulated**: no UPI app opens, no money moves |
 | "Never expires — stays normal Swiggy Money" | **Proposed** |
 | Gate (e.g. Rajendra Bhawan Gate) | A label mapped to a saved Swiggy address *index* in config; address text is never stored |
-| Checkout (Pocket / UPI / COD), receipt | **Simulated**: `SimulatedGateway`; receipt says "SIMULATED — no order placed" |
+| Checkout: Swiggy Money (Pocket) by default, or UPI / COD; receipt | **Simulated**: `SimulatedGateway`; no Swiggy Money is touched; receipt says "SIMULATED — no order placed" |
 | Gate pickup: "At Gate 2", PIN, "Bag 2 of 3, labelled", Collected button | **Simulated**; Collected is enabled once the simulated tracking reaches the gate. "Gate 2" is a config label |
 | Tracking timeline | **Simulated** (shaped like `track_food_order`) |
 | "Open pool nearby: N in, MM min left" on the Captain screen | From our own pool room data |

@@ -844,3 +844,11 @@ def test_ui_copy_matches_slide_3(hp):
     js = c.get("/static/app.js").text
     for copy in ("Pool locked: ", "Pay from Pocket", '"Collected"', "Join pool", "At ${p.pickup_point}"):
         assert copy in js
+
+
+def test_payment_sheet_defaults_to_swiggy_money_pocket(hp):
+    html = hp[0].get("/").text
+    sheet = html[html.index('<dialog id="checkout"'):html.index("</dialog>", html.index('<dialog id="checkout"'))]
+    options = [line for line in sheet.splitlines() if 'name="pay"' in line]
+    assert "Swiggy Money (Pocket)" in options[0] and "checked" in options[0] and 'value="pocket"' in options[0]
+    assert all("simulated" in o for o in options) and len(options) == 3

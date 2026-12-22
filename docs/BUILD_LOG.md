@@ -134,3 +134,8 @@ card when the chosen kitchen has an open pool). Pool room header "Pool locked: N
 "Pay from Pocket"; each bag gets a gate card "At Gate 2 · PIN · Bag 2 of 3, labelled" with a Collected button
 (`POST /pools/{code}/collect`, idempotent, enabled when simulated tracking is at the gate; `bag_collections` table).
 "Gate 2" comes from `gate_pickup_points` in config.
+
+### Payment sheet
+Default option "Swiggy Money (Pocket) · simulated" (method `pocket`: a Pocket is a label on Swiggy Money, deck
+slide 2), then UPI and COD, all simulated. Labelled the existing Pocket method rather than adding a fourth,
+duplicate one.
