@@ -339,6 +339,9 @@ def test_fee_ladder_is_proposed_and_needs_every_meal_within_199():
     assert delivery_fee(pol, 1, [140], 29)["text"] == "Delivery ₹29 now, ₹15 at 2"
     assert delivery_fee(pol, 2, [140, 130], 29)["text"] == "Delivery ₹15 now, free at 3"
     assert delivery_fee(pol, 3, [140, 130, 150], 29)["text"] == "Delivery free"
+    free_kitchen = delivery_fee(pol, 1, [140], 0)
+    assert [st["fee"] for st in free_kitchen["ladder"]] == [0, 0, 0] and free_kitchen["text"] == "Delivery free now, free at 2"
+    assert delivery_fee(pol, 2, [140, 140], 10)["fee"] == 10
     f = delivery_fee(pol, 3, [140, 120, 200], 29)
     assert f["fee"] == 29 and not f["eligible"] and not any(s["current"] for s in f["ladder"])
     assert delivery_fee(pol, 2, [199, 199])["eligible"] and delivery_fee(pol, 2, [140, 140])["label"] == "Proposed"
@@ -347,7 +350,7 @@ def test_fee_ladder_is_proposed_and_needs_every_meal_within_199():
 
 
 def test_pool_from_captain_join_share_and_ladder_falls(hp):
-    c, fake, clock, ledger = pool_env(hp)
+    c, fake, clock, ledger = pool_env(hp, delivery=29)
     ids = create_four(c)
     pool = start_pool(c, ids)
     code = pool["code"]
@@ -364,7 +367,7 @@ def test_pool_from_captain_join_share_and_ladder_falls(hp):
     fees.append(p["fee_ladder"]["fee"])
     p = c.post(f"/pools/{code}/join", json={"student_id": ids[2], "menu_item_id": "12"}).json()
     fees.append(p["fee_ladder"]["fee"])
-    assert fees == [real_delivery, 15, 0] and p["fee_ladder"]["ladder"][2]["current"]
+    assert real_delivery == 29 and fees == [29, 15, 0] and p["fee_ladder"]["ladder"][2]["current"]
     assert p["fee_ladder"]["text"] == "Delivery free"
     assert fake.calls.count("get_restaurant_menu") <= 4  # menu cached for the pool (captain check + 1 read)
     assert c.get(f"/p/{code}").status_code == 200 and "HostelPool" in c.get(f"/p/{code}").text

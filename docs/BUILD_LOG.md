@@ -110,7 +110,9 @@ read/search/cart tools only; every cart was flushed and read back empty. No orde
 
 ### Delivery ladder
 Per order: alone = Swiggy's standard delivery charge (read from the real bill; "standard" until a bill is
-read), 2 orders = ₹15, 3+ = free, only while every meal is ≤ ₹199. UI copy "Delivery ₹15 now, free at 3".
+read), 2 orders = ₹15, 3+ = free, only while every meal is ≤ ₹199. UI copy "Delivery ₹15 now, free at 3". No step costs more than the standard charge: when Swiggy's real
+delivery is ₹0 (Pehli Rasoi, live), every step is free; otherwise "₹15 for two" would charge a pool more than
+one person ordering alone. Found in a headless-Chrome check of the pool room.
 
 ### Unit economics — formula not supplied, two inputs fitted
 The request's contribution formula was a `<PASTE>` placeholder and the deck gives only its inputs
@@ -152,5 +154,5 @@ pools whose simulated tracking has reached the gate, the share that arrived afte
 (30). The simulator arrives at 25 min, so it reads 0% by construction; real data would come from
 `track_food_order` on real orders, which this prototype never places.
 
-Tests: **138 passed**. No live Swiggy calls were made for this alignment (waiting on the user to confirm
+Tests: **138 passed**. Screens checked at 360–600px in headless Chrome against a fake market. No live Swiggy calls were made for this alignment (waiting on the user to confirm
 the cart is empty).

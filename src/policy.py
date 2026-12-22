@@ -39,6 +39,8 @@ def delivery_fee(policy: dict, pool_size: int, meal_prices: list, standard: floa
     only if every meal is within per_meal_cap_for_free_delivery; otherwise standard. "standard" is Swiggy's real
     delivery charge read from the bill (None until a bill is read). Display only: shares use Swiggy's real bill."""
     ladder = {int(k): (standard if v == "standard" else v) for k, v in policy["delivery_fee_by_pool_size"].items()}
+    if standard is not None:  # pooling never costs more than ordering alone (e.g. a kitchen with free delivery)
+        ladder = {k: min(v, standard) for k, v in ladder.items()}
     cap = policy["per_meal_cap_for_free_delivery"]
     top = max(ladder)
     step = min(max(pool_size, 1), top)
