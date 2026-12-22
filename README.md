@@ -72,7 +72,7 @@ Everything else (order, payment, address create/delete, tracking of real orders)
 | `SwiggyGateway` (real order flow) | Real code, **locked four ways**, tested only against a fake order server |
 | Insights: fees per person by party size, same-dish solo vs pool | **Live from Swiggy** bills (`data/cart_samples.jsonl`) |
 | Pilot KPIs (orders/pool, fill rate, unfilled-cancel, top-ups, ≤ ₹199 share) | Computed from the prototype's **simulated** pools and Pockets |
-| Unit-economics calculator | **Example model**, assumptions editable; defaults reproduce the deck |
+| Unit economics: delivery cost per order (₹68 / ₹36 / ₹25 / ₹20) and Swiggy's contribution per order | **Example model** from the final deck (₹140 meal, 23% commission, ₹68 trip + ₹4 per extra order), editable; two inputs are fitted to the deck table (see BUILD_LOG) |
 | Proposed policy numbers (`config/hostelpool.json`) | **Proposed**, not Swiggy charges |
 | Placing orders, payments | **Never**: blocked in `.claude/settings.json` and by the app's tool allowlist |
 
@@ -110,4 +110,4 @@ The first live call opens a Swiggy OAuth login in the browser (OTP); tokens are 
 5. Timer ends (or **Lock pool as Div**): the cart is rebuilt live on Swiggy, coupons tried, real bill, ₹15 starter credit.
 6. **Checkout (simulated)** → Meal Pockets → receipt "SIMULATED — no order placed", bag labels with gate PINs.
 7. Tracking runs to "At Rajendra Bhawan Gate". Optionally **Simulate kitchen cancel** → instant Pocket refunds.
-8. **Insights**: fees per person from real bills, same dish solo vs pool, KPIs, unit economics (−₹15 solo, +₹58 per pool trip).
+8. **Insights**: fees per person from real bills, same dish solo vs pool, KPIs, contribution per order (alone −₹2, 2 orders +₹16, 3 +₹9, 4 +₹15).

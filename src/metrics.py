@@ -100,21 +100,34 @@ def compute(ledger: Ledger, model: dict, samples: list = ()) -> dict:
 
 # --- HostelPool Insights (H5) -----------------------------------------------------------------
 
-def unit_economics(meal_price: float, pool_size: int, commission_rate: float, rider_payout_solo: float,
-                   rider_payout_pool: float, starter_credit: float) -> dict:
-    """EXAMPLE MODEL (deck slide 4), assumptions editable. Net contribution = commission on the food −
-    rider payout (− the anchor's starter credit for a pool). Delivery-fee revenue is not counted, as in the
-    deck. Trip figures round to whole rupees; per meal = rounded trip ÷ meals."""
-    if meal_price < 0 or pool_size < 1 or not 0 <= commission_rate <= 1:
-        raise ValueError("meal_price >= 0, pool_size >= 1, 0 <= commission_rate <= 1")
-    solo = round(commission_rate * meal_price - rider_payout_solo)
-    pool = round(commission_rate * meal_price * pool_size - rider_payout_pool - starter_credit)
-    return {"solo": {"per_trip": solo, "per_meal": float(solo)},
-            "pool": {"per_trip": pool, "per_meal": round(pool / pool_size, 2), "meals": pool_size},
-            "label": "Example model — assumptions editable",
-            "inputs": {"meal_price": meal_price, "pool_size": pool_size, "commission_rate": commission_rate,
-                       "rider_payout_solo": rider_payout_solo, "rider_payout_pool": rider_payout_pool,
-                       "starter_credit": starter_credit}}
+UE_FIELDS = ("meal_price", "commission_rate", "trip_cost", "extra_order_cost", "platform_fee", "gst_rate",
+             "standard_delivery", "pair_delivery", "starter_credit", "other_costs")
+
+
+def unit_economics(meal_price=140, commission_rate=0.23, trip_cost=68, extra_order_cost=4, platform_fee=15,
+                   gst_rate=0.18, standard_delivery=31.9, pair_delivery=15, starter_credit=15, other_costs=5.9,
+                   sizes=(1, 2, 3, 4), fitted=()) -> dict:
+    """EXAMPLE MODEL (final deck, slide 4), assumptions editable. Per order, for a pool of n from one kitchen
+    to one gate:
+      delivery cost = (trip_cost + extra_order_cost × (n − 1)) / n            → ₹68 / ₹36 / ₹25 / ₹20
+      contribution  = commission_rate × meal + (platform fee + delivery fee paid) / (1 + GST)
+                      − starter credit share (15 / n, pools of 3+) − other_costs − delivery cost
+    The deck gives meal, commission and the trip cost but not this formula; standard_delivery and other_costs
+    are back-solved so the defaults reproduce its table (−₹2, +₹16, +₹9, +₹15). See BUILD_LOG."""
+    if meal_price <= 0 or not 0 <= commission_rate <= 1 or gst_rate < 0:
+        raise ValueError("meal_price > 0, 0 <= commission_rate <= 1, gst_rate >= 0")
+    rows = []
+    for n in sizes:
+        cost = (trip_cost + extra_order_cost * (n - 1)) / n
+        fee = standard_delivery if n == 1 else (pair_delivery if n == 2 else 0)
+        starter = starter_credit / n if n >= 3 else 0
+        value = commission_rate * meal_price + (platform_fee + fee) / (1 + gst_rate) - starter - other_costs - cost
+        rows.append({"orders": n, "delivery_cost": round(cost), "delivery_fee": fee,
+                     "contribution": round(value), "per_100_food": round(value / meal_price * 100, 1)})
+    inputs = dict(zip(UE_FIELDS, (meal_price, commission_rate, trip_cost, extra_order_cost, platform_fee, gst_rate,
+                                  standard_delivery, pair_delivery, starter_credit, other_costs)))
+    return {"rows": rows, "budget_order_can_carry": 40, "inputs": inputs, "fitted": list(fitted),
+            "label": "Example model — assumptions editable"}
 
 
 def worked_example(samples: list) -> dict | None:

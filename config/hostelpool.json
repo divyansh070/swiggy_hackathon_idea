@@ -7,6 +7,11 @@
   "pocket_presets": [600, 800, 1000],
   "typical_meal_price": 140,
   "slots": {"dinner": ["19:00", "23:00"], "late_night": ["23:00", "02:00"]},
-  "unit_economics": {"commission_rate": 0.22, "rider_payout_solo": 46, "rider_payout_pool": 50},
+  "unit_economics": {
+    "meal_price": 140, "commission_rate": 0.23, "trip_cost": 68, "extra_order_cost": 4,
+    "platform_fee": 15, "gst_rate": 0.18, "standard_delivery": 31.9, "pair_delivery": 15,
+    "starter_credit": 15, "other_costs": 5.9,
+    "_fitted": ["standard_delivery", "other_costs"]
+  },
   "gates": {"Rajendra Bhawan Gate": 0}
 }

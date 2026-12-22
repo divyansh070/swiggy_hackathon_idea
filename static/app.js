@@ -258,7 +258,7 @@ async function findMeal() {
 }
 
 const live = () => h("span", { class: "tag live" }, "Live from Swiggy");
-const proposed = () => h("span", { class: "tag proposed" }, "Proposed");
+const proposed = (t = "Proposed") => h("span", { class: "tag proposed" }, t);
 const sim = (t = "Simulated") => h("span", { class: "tag sim" }, t);
 const CHECK_NAMES = { items: "items", item_total: "item total", to_pay: "to pay", split: "split", flushed: "cart emptied" };
 
@@ -678,23 +678,32 @@ function kpi(value, label, target) {
     h("div", { class: "lbl" }, label, target ? ` · target ${target}` : ""));
 }
 
+const signed = (v) => `${v >= 0 ? "+" : "−"}₹${Math.abs(v)}`;
+
 function unitCalc(ue) {
-  const fields = [["meal_price", "Meal price ₹"], ["pool_size", "Meals per pool"], ["commission_rate", "Commission (0–1)"],
-    ["rider_payout_solo", "Rider payout solo ₹"], ["rider_payout_pool", "Rider payout pool ₹"], ["starter_credit", "Starter credit ₹"]];
+  const fields = [["meal_price", "Meal price ₹"], ["commission_rate", "Commission (0–1)"], ["trip_cost", "Rider trip cost ₹"],
+    ["extra_order_cost", "Each extra order ₹"], ["platform_fee", "Platform fee ₹"], ["gst_rate", "GST on fees (0–1)"],
+    ["standard_delivery", "Delivery fee alone ₹"], ["pair_delivery", "Delivery fee, 2 orders ₹"],
+    ["starter_credit", "Anchor credit ₹ (3+)"], ["other_costs", "Other cost per order ₹"]];
   const out = h("div", { "aria-live": "polite" });
-  const show = (r) => out.replaceChildren(h("table", { class: "bill" }, h("tbody", {},
-    h("tr", {}, h("td", {}, "Solo trip (1 meal)"), h("td", {}, `${r.solo.per_trip >= 0 ? "+" : "−"}₹${Math.abs(r.solo.per_trip)}`)),
-    h("tr", {}, h("td", {}, `Pool trip (${r.pool.meals} meals)`), h("td", {}, `${r.pool.per_trip >= 0 ? "+" : "−"}₹${Math.abs(r.pool.per_trip)}`)),
-    h("tr", { class: "total" }, h("td", {}, "Pool, per meal"), h("td", {}, `${r.pool.per_meal >= 0 ? "+" : "−"}₹${Math.abs(r.pool.per_meal).toFixed(2)}`)))));
+  const show = (r) => out.replaceChildren(
+    h("table", { class: "bill" }, h("tbody", {},
+      h("tr", { class: "sub" }, h("td", {}, "Orders"), ...r.rows.map((x) => h("td", {}, x.orders === 1 ? "Alone" : String(x.orders)))),
+      h("tr", {}, h("td", {}, "Delivery cost / order"), ...r.rows.map((x) => h("td", {}, `₹${x.delivery_cost}`))),
+      h("tr", { class: "total" }, h("td", {}, "Contribution / order"), ...r.rows.map((x) => h("td", {}, signed(x.contribution)))),
+      h("tr", { class: "sub" }, h("td", {}, "Per ₹100 food"), ...r.rows.map((x) => h("td", {}, x.per_100_food.toFixed(1)))))),
+    h("p", { class: "hint" }, `A budget order can carry about ₹${r.budget_order_can_carry} of delivery cost.`));
   const form = h("form", { class: "caps", oninput: async () => {
     const q = new URLSearchParams(fields.map(([k]) => [k, form.elements[k].value]));
     try { show(await api(`/unit-economics?${q}`)); } catch (e) { out.replaceChildren(h("p", { class: "alert" }, friendly(e))); }
-  } }, fields.map(([k, label]) => h("label", { for: `ue-${k}` }, label,
+  } }, fields.map(([k, label]) => h("label", { for: `ue-${k}` }, label, ue.fitted.includes(k) ? " (fitted)" : "",
     h("input", { id: `ue-${k}`, name: k, type: "number", step: "any", min: "0", value: ue.inputs[k] }))));
   show(ue);
-  return h("div", { class: "card" }, h("h3", {}, "Unit economics ", proposed()),
-    h("p", { class: "hint" }, `${ue.label}. Net = commission on food − rider payout (− starter credit for a pool); delivery-fee revenue not counted, as in the deck.`),
-    form, out);
+  return h("div", { class: "card" }, h("h3", {}, "Swiggy's contribution per order ", proposed("Example model")),
+    h("p", { class: "hint" }, `${ue.label}. ₹140 meal, 23% commission, ₹68 trip + ₹4 per extra order (final deck). ` +
+      "Contribution = commission + (platform fee + delivery fee paid) net of GST − anchor credit share − other cost − delivery cost. " +
+      "Inputs marked “fitted” were back-solved so the defaults match the deck's table."),
+    out, h("details", {}, h("summary", {}, "Edit assumptions"), form));
 }
 
 async function loadInsights() {

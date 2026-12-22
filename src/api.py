@@ -610,7 +610,6 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
         seen = [json.loads(p["bill"]).get("coupon") for p in ledger.rows("plans")]
         seen += [json.loads(p["live"]).get("coupon") for p in book.rows() if p["live"]]
         coupons = [c for c in seen if c]
-        ue = pol["unit_economics"]
         return {
             "kpis": metrics.pool_kpis(book.rows(), book.member_rows(), ledger.rows("pocket_topups"),
                                       len(ledger.rows("students"))),
@@ -619,17 +618,23 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
             "coupons": {"live_carts_checked": len(seen), "applied": len(coupons),
                         "total_discount": round(sum(c["discount"] for c in coupons), 2),
                         "source": "Live from Swiggy (fetch_food_coupons / apply_food_coupon)"},
-            "unit_economics": metrics.unit_economics(pol["typical_meal_price"], 4, ue["commission_rate"],
-                                                     ue["rider_payout_solo"], ue["rider_payout_pool"],
-                                                     pol["anchor_starter_credit"]),
+            "unit_economics": deck_model(pol),
         }
 
+    def deck_model(pol, **override):
+        ue = {k: v for k, v in pol["unit_economics"].items() if not k.startswith("_")}
+        return metrics.unit_economics(**{**ue, **override}, fitted=pol["unit_economics"].get("_fitted", ()))
+
     @app.get("/unit-economics")
-    def unit_econ(meal_price: float = Query(140, ge=0, le=2000), pool_size: int = Query(4, ge=1, le=20),
-                  commission_rate: float = Query(0.22, ge=0, le=1), rider_payout_solo: float = Query(46, ge=0, le=500),
-                  rider_payout_pool: float = Query(50, ge=0, le=500), starter_credit: float = Query(15, ge=0, le=500)):
-        return metrics.unit_economics(meal_price, pool_size, commission_rate, rider_payout_solo,
-                                      rider_payout_pool, starter_credit)
+    def unit_econ(meal_price: float | None = Query(None, gt=0, le=2000),
+                  commission_rate: float | None = Query(None, ge=0, le=1),
+                  trip_cost: float | None = Query(None, ge=0, le=500), extra_order_cost: float | None = Query(None, ge=0, le=200),
+                  platform_fee: float | None = Query(None, ge=0, le=200), gst_rate: float | None = Query(None, ge=0, le=1),
+                  standard_delivery: float | None = Query(None, ge=0, le=200),
+                  pair_delivery: float | None = Query(None, ge=0, le=200),
+                  starter_credit: float | None = Query(None, ge=0, le=200), other_costs: float | None = Query(None, ge=0, le=200)):
+        given = {k: v for k, v in locals().items() if k in metrics.UE_FIELDS and v is not None}
+        return deck_model(policy(), **given)
 
     @app.get("/", include_in_schema=False)
     def index():

@@ -681,22 +681,24 @@ def test_api_never_imports_or_builds_swiggy_gateway():
 from src import metrics  # noqa: E402
 
 
-def test_unit_economics_defaults_reproduce_the_deck():
+def test_unit_economics_defaults_reproduce_the_final_deck_table():
     pol = load_policy()
-    ue = pol["unit_economics"]
-    r = metrics.unit_economics(pol["typical_meal_price"], 4, ue["commission_rate"], ue["rider_payout_solo"],
-                               ue["rider_payout_pool"], pol["anchor_starter_credit"])
-    assert r["solo"]["per_trip"] == -15 and r["pool"]["per_trip"] == 58 and r["pool"]["per_meal"] == 14.5
-    assert r["label"] == "Example model — assumptions editable"
+    ue = {k: v for k, v in pol["unit_economics"].items() if not k.startswith("_")}
+    r = metrics.unit_economics(**ue)
+    assert [x["delivery_cost"] for x in r["rows"]] == [68, 36, 25, 20]
+    assert [x["contribution"] for x in r["rows"]] == [-2, 16, 9, 15]
+    assert [x["per_100_food"] for x in r["rows"]] == [-1.4, 11.2, 6.2, 10.9]
+    assert pol["unit_economics"]["_fitted"] == ["standard_delivery", "other_costs"]
     with pytest.raises(ValueError):
-        metrics.unit_economics(140, 0, 0.22, 46, 50, 15)
+        metrics.unit_economics(meal_price=0)
 
 
 def test_unit_economics_endpoint_is_editable(hp):
     c = hp[0]
-    assert c.get("/unit-economics").json()["pool"]["per_trip"] == 58
-    r = c.get("/unit-economics", params={"pool_size": 2, "meal_price": 150, "starter_credit": 0}).json()
-    assert r["pool"]["per_trip"] == round(0.22 * 300 - 50) and r["pool"]["per_meal"] == 8.0
+    d = c.get("/unit-economics").json()
+    assert [x["contribution"] for x in d["rows"]] == [-2, 16, 9, 15] and d["fitted"]
+    r = c.get("/unit-economics", params={"extra_order_cost": 0, "other_costs": 0}).json()
+    assert [x["delivery_cost"] for x in r["rows"]] == [68, 34, 23, 17] and r["inputs"]["meal_price"] == 140
     assert c.get("/unit-economics", params={"commission_rate": 2}).status_code == 422
 
 
@@ -724,7 +726,7 @@ def test_insights_kpis_from_pool_lifecycle(hp):
     assert kp["avg_orders_per_pool"]["value"] == 4 and kp["avg_orders_per_pool"]["target"] == "≥ 2.8"
     assert kp["pool_fill_rate"]["value"] == 0.5 and kp["unfilled_cancel_rate"]["value"] == 0.5
     assert kp["share_of_orders_le_199"]["value"] == 1.0 and kp["topups_per_student_per_week"]["value"] == 1.0
-    assert k["unit_economics"]["pool"]["per_trip"] == 58
+    assert [x["contribution"] for x in k["unit_economics"]["rows"]] == [-2, 16, 9, 15]
     assert k["coupons"]["live_carts_checked"] >= 2 and k["coupons"]["applied"] == 0
     assert k["real_bills"]["by_party_size"]  # from the fixture's sample bills
 

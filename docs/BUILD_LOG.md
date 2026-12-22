@@ -105,3 +105,20 @@ read/search/cart tools only; every cart was flushed and read back empty. No orde
   coupon path is proven only against the fake market.
 - `place_food_order` arguments in `SwiggyGateway` are unverified (the tool is hidden from us by design).
 - Pools are single-process (one `anyio.Lock`, `--workers 1`); multi-worker would need DB-level cart locking.
+
+## Final-deck alignment (docs/deck_final.pdf)
+
+### Delivery ladder
+Per order: alone = Swiggy's standard delivery charge (read from the real bill; "standard" until a bill is
+read), 2 orders = ₹15, 3+ = free, only while every meal is ≤ ₹199. UI copy "Delivery ₹15 now, free at 3".
+
+### Unit economics — formula not supplied, two inputs fitted
+The request's contribution formula was a `<PASTE>` placeholder and the deck gives only its inputs
+(₹140 meal, 23% commission, ₹68 trip + ₹4 per extra order). The model used:
+`contribution = 0.23 × 140 + (platform fee 15 + delivery fee paid) / 1.18 − 15/n anchor credit (n ≥ 3)
+− other cost − (68 + 4(n − 1))/n`, with delivery fee paid = standard alone, ₹15 at 2 orders, ₹0 from 3.
+A grid search over other cost and the alone delivery fee (₹0.10 steps) finds exactly one pair that
+reproduces all eight numbers in the deck table (−₹2/−1.4, +₹16/11.2, +₹9/6.2, +₹15/10.9):
+**other cost ₹5.90 per order, alone delivery fee ₹31.90**. Both are back-solved, not from the deck; they
+are marked "fitted" in config and in the UI. Replace them (or the formula) when the deck's own
+model is available. The cost row (₹68/₹36/₹25/₹20) is exact.
