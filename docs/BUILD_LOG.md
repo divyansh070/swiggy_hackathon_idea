@@ -139,3 +139,9 @@ card when the chosen kitchen has an open pool). Pool room header "Pool locked: N
 Default option "Swiggy Money (Pocket) · simulated" (method `pocket`: a Pocket is a label on Swiggy Money, deck
 slide 2), then UPI and COD, all simulated. Labelled the existing Pocket method rather than adding a fourth,
 duplicate one.
+
+### Demo seed
+`seed_demo`: Div ₹600, Arpit ₹600, Dhruv ₹400 at Rajendra Bhawan Gate, plus Jay ₹120 for the shortfall demo.
+Dishes can't be seeded (they come live from Swiggy), so DEMO_MODE joins now pick a different in-stock dish from
+the anchor's kitchen in ₹130–150 (`demo.join_price_range`), veg if the pool is veg: a 3-dish pool like the deck's
+rajma bowl / paneer roll / veg thali. Tested with a fake kitchen.

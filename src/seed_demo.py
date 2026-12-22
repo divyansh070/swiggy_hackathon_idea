@@ -10,7 +10,9 @@ from pathlib import Path
 from .ledger import DB_PATH, Ledger
 
 GATE = "Rajendra Bhawan Gate"
-# Jay's ₹120 can't cover a pool meal: the demo shows the Pocket-shortfall path
+# Three friends at one gate, plus Jay, whose ₹120 can't cover a pool meal (the Pocket-shortfall demo).
+# Dishes come live from Swiggy: the anchor asks the Captain, and DEMO_MODE joins add different dishes from
+# the same kitchen around ₹130–150 (config demo.join_price_range), like the deck's ₹187 solo → ~₹155 pooled.
 DEMO_STUDENTS = [("Div", 600), ("Arpit", 600), ("Dhruv", 400), ("Jay", 120)]
 
 
@@ -32,6 +34,8 @@ def main(argv=None, db_path: Path = DB_PATH, out=print):
     for b in balances:
         out(f"  {b['name']:<6} ₹{b['balance']:g}")
     out(f"  total  ₹{sum(b['balance'] for b in balances):g} · gate {GATE} · no pools, no orders")
+    out("Demo: Captain for Div 'Veg ≤₹145' → Start pool → Simulate join ×2 (Arpit, Dhruv: other dishes "
+        "₹130–150, same kitchen) → 3rd join: Jay is short → Pool locked: 3")
     return balances
 
 

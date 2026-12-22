@@ -852,3 +852,35 @@ def test_payment_sheet_defaults_to_swiggy_money_pocket(hp):
     options = [line for line in sheet.splitlines() if 'name="pay"' in line]
     assert "Swiggy Money (Pocket)" in options[0] and "checked" in options[0] and 'value="pocket"' in options[0]
     assert all("simulated" in o for o in options) and len(options) == 3
+
+
+def test_seeded_demo_pool_mixes_dishes_from_one_kitchen(hp, tmp_path):
+    from src import seed_demo
+    from fake_swiggy import dish
+    _, _, clock, _, pol = hp
+    db = tmp_path / "demo.db"
+    lines = []
+    seed_demo.main([], db, lines.append)
+    assert "Jay is short" in lines[-1]
+    kitchen = [dish("41", "Rajma Rice Bowl", 140, "K", "Roorkee Kitchen"), dish("42", "Paneer Roll", 130, "K", "Roorkee Kitchen"),
+               dish("43", "Veg Thali", 150, "K", "Roorkee Kitchen"), dish("44", "Chicken Bowl", 145, "K", "Roorkee Kitchen", veg=False),
+               dish("45", "Dal Rice", 90, "K", "Roorkee Kitchen"), dish("46", "Family Thali", 320, "K", "Roorkee Kitchen")]
+    fake = FakeMarket(items=kitchen)
+
+    @asynccontextmanager
+    async def cf():
+        yield fake
+    c = TestClient(create_app(Ledger(db, now=clock), cf, samples_path=tmp_path / "s.jsonl", fee_model=lambda: MODEL,
+                              policy=lambda: pol, demo_mode=True, demo_speed=10))
+    ids = {b["name"]: b["id"] for b in c.get("/balances").json()}
+    plan = c.post("/captain", json={"members": [{"id": ids["Div"], "cap": 145}], "text": "Veg ≤₹145"}).json()
+    code = c.post("/pools", json={"plan_id": plan["plan_id"]}).json()["code"]
+    for _ in range(2):
+        r = c.post(f"/pools/{code}/simulate-join").json()
+    assert [m["name"] for m in r["members"]] == ["Div", "Arpit", "Dhruv"]
+    assert sorted(m["dish"] for m in r["members"]) == ["Paneer Roll", "Rajma Rice Bowl", "Veg Thali"]
+    assert all(130 <= m["price"] <= 150 for m in r["members"]) and r["fee_ladder"]["text"] == "Delivery free"
+    jay = c.post(f"/pools/{code}/simulate-join")
+    assert jay.status_code == 409 and jay.json()["detail"]["code"] == "pocket_short"
+    locked = c.post(f"/pools/{code}/lock", json={"student_id": ids["Div"]}).json()
+    assert locked["status"] == "LOCKED" and len(locked["members"]) == 3

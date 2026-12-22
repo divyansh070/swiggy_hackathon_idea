@@ -541,9 +541,16 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
         others = sorted((b for b in ledger.balances() if b["id"] not in inside), key=lambda b: -b["balance"])
         if not others:
             fail(409, "no_one_left", "every hostelmate is already in this pool")
-        cap = policy()["per_meal_cap_for_free_delivery"]
-        options = sorted((d for d in await menu_for(pool) if d["inStock"] and d["price"] <= cap),
-                         key=lambda d: -d["price"])
+        pol = policy()
+        cap, (lo, hi) = pol["per_meal_cap_for_free_delivery"], pol["demo"]["join_price_range"]
+        menu = await menu_for(pool)
+        chosen = {str(m["menu_item_id"]) for m in pool["members"]}
+        veg = all(d.get("isVeg") for d in menu if d["menu_item_id"] in chosen)
+        # Like the deck's pool (rajma bowl ₹140, paneer roll ₹130, veg thali ₹150): a different dish from the
+        # same kitchen, around ₹130–150, veg if the pool so far is veg
+        options = sorted((d for d in menu if d["inStock"] and d["price"] <= cap and (d.get("isVeg") or not veg)),
+                         key=lambda d: (not lo <= d["price"] <= hi, d["menu_item_id"] in chosen,
+                                        abs(d["price"] - (lo + hi) / 2)))
         if not options:
             fail(409, "no_dish", "no dish within the free-delivery cap on this menu")
         return await do_join(code, others[0]["id"], options[0], None, request)
