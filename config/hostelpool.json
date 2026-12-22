@@ -1,6 +1,6 @@
 {
   "pool_window_minutes": 15,
-  "delivery_fee_by_pool_size": {"1": 39, "2": 15, "3": 0},
+  "delivery_fee_by_pool_size": {"1": "standard", "2": 15, "3": 0},
   "per_meal_cap_for_free_delivery": 199,
   "anchor_starter_credit": 15,
   "starter_credit_min_joiners": 2,

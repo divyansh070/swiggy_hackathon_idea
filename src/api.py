@@ -372,11 +372,11 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
         left = seconds_left(pool, now)
         base = str(request.base_url).rstrip("/") if request else ""
         link = f"{base}/p/{pool['code']}"
-        fee = delivery_fee(pol, len(members), prices)
-        text = (f"HostelPool at {pool['restaurant']['name']} → {pool['gate'] or 'our gate'}. "
-                f"{len(members)} in, delivery fee now ₹{fee['fee']} (Proposed). "
-                f"Add your dish before {datetime.fromisoformat(pool['closes_at']).astimezone(IST):%H:%M}: {link}")
         real = (pool["live"] or {}).get("bill")
+        fee = delivery_fee(pol, len(members), prices, real["delivery_charge"] if real else None)
+        text = (f"HostelPool at {pool['restaurant']['name']} → {pool['gate'] or 'our gate'}. "
+                f"{len(members)} in. {fee['text']} (Proposed). "
+                f"Add your dish before {datetime.fromisoformat(pool['closes_at']).astimezone(IST):%H:%M}: {link}")
         return {
             **pool,
             "members": [{**m, "est_share": est["shares"][i] if not locked else None} for i, m in enumerate(members)],

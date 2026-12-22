@@ -25,7 +25,7 @@ flowchart LR
 2. **Pool Captain**: "Veg ≤₹145" for four friends → one restaurant, a dish per friend within each cap, a real cart
    and a real bill from Swiggy, live coupons tried, shares exact to the paisa. Then the cart is emptied.
 3. **Anchor Pool**: the Captain's pick opens a 15-minute room with a share link. Hostelmates join with a dish;
-   the Proposed delivery fee falls 1 = ₹39 → 2 = ₹15 → 3+ = ₹0. At lock the cart is rebuilt live on Swiggy.
+   the Proposed delivery fee per order falls from Swiggy's standard charge to ₹15 at 2 and free at 3. At lock the cart is rebuilt live on Swiggy.
 4. **Checkout (simulated)**: Pockets debited, gate PINs per bag, a simulated tracking timeline to the hostel gate.
 5. **Insights**: fees per person from real Swiggy bills, deck KPIs, editable unit economics.
 
@@ -57,7 +57,7 @@ Everything else (order, payment, address create/delete, tracking of real orders)
 | Anchor Pools: 15-min room, joins, timer, roll/cancel, join codes | **Simulated** room in our DB (`pools`, `pool_members`); `DEMO_SPEED` shortens the timer |
 | Joiners' dish list | **Live from Swiggy** (`get_restaurant_menu`, cached for the pool's lifetime) |
 | Lock re-verify (real bill, coupons, sold-out removal, price diff) | **Live from Swiggy**, cart flushed after |
-| Falling delivery fee 1 = ₹39 → 2 = ₹15 → 3+ = ₹0 (meals ≤ ₹199) | **Proposed**, display only; shown beside Swiggy's real delivery charge |
+| Delivery per order: alone = Swiggy's standard charge, 2 = ₹15, 3+ = free (meals ≤ ₹199) | **Proposed** ladder; the "standard" step is **Live from Swiggy** (delivery charge on the real bill) |
 | ₹15 anchor starter credit | **Proposed**; credited to the simulated Pocket |
 | WhatsApp share | A real `wa.me` link with the pool card text; joining happens in this app |
 | GST / platform / packaging split of "taxes & charges" | Our estimate (fee model C, fitted on real bills) |
@@ -104,8 +104,8 @@ The first live call opens a Swiggy OAuth login in the browser (OTP); tokens are 
 1. **Pocket**: show four Pockets and "≈ N meals"; tap ₹800/wk for Div.
 2. **Captain**: pick Div, Arpit, Dhruv, Jay; type `Veg ≤₹145`; Ask. A real Swiggy bill, the coupon line, who pays what.
    Jay shows short: that is the Pocket guardrail.
-3. **Start a pool as Div** → the pool room with a 90-second timer, Proposed fee ladder at ₹39, WhatsApp share card.
-4. **Simulate a hostelmate joining** ×2 → ladder falls to ₹15, then ₹0. The third join fails: Jay's Pocket is short.
+3. **Start a pool as Div** → the pool room with a 90-second timer, "Delivery standard now, ₹15 at 2", WhatsApp share card.
+4. **Simulate a hostelmate joining** ×2 → "Delivery ₹15 now, free at 3", then "Delivery free". The third join fails: Jay's Pocket is short.
    Pocket tab → Top up Jay ₹200 (UPI · simulated) → back to Pool → simulate the join.
 5. Timer ends (or **Lock pool as Div**): the cart is rebuilt live on Swiggy, coupons tried, real bill, ₹15 starter credit.
 6. **Checkout (simulated)** → Meal Pockets → receipt "SIMULATED — no order placed", bag labels with gate PINs.

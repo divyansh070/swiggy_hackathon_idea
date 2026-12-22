@@ -538,10 +538,9 @@ function renderPool() {
     h("h3", {}, "Delivery fee ", proposed()),
     h("div", { class: "ladder", role: "list", "aria-label": "Proposed falling delivery fee" },
       f.ladder.map((st) => h("span", { role: "listitem", class: st.current ? "on" : "" },
-        `${st.size}${st.size === f.ladder[f.ladder.length - 1].size ? "+" : ""} · ₹${st.fee}`))),
-    h("p", { class: "hint" }, f.eligible ? `Now ₹${f.fee} for the pool (${rupees(f.each)} each).`
-      : `Ladder off: a meal is over ₹${f.meal_cap}.`,
-      " Swiggy's real delivery charge: ",
+        `${st.size}${st.plus ? "+" : ""} · ${st.text}`))),
+    h("p", { class: "save", id: "fee-now" }, f.text),
+    h("p", { class: "hint" }, "Per order. Alone you pay Swiggy's standard delivery. Swiggy's real delivery charge on this cart: ",
       p.swiggy_delivery_charge.amount == null ? "read at lock" : (p.swiggy_delivery_charge.amount ? rupees(p.swiggy_delivery_charge.amount) : "Free"),
       " ", p.swiggy_delivery_charge.amount != null && live()),
     h("p", { class: "hint" }, proposed(), ` Anchor starter credit ₹${p.starter.amount} when ${p.starter.min_joiners}+ join`,

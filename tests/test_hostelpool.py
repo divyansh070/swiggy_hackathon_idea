@@ -54,7 +54,7 @@ def test_accuracy_runner_never_works_around_a_full_cart(tmp_path):
 
 def test_policy_config_has_every_proposed_number():
     p = load_policy()
-    assert p["delivery_fee_by_pool_size"] == {"1": 39, "2": 15, "3": 0}
+    assert p["delivery_fee_by_pool_size"] == {"1": "standard", "2": 15, "3": 0}
     assert p["per_meal_cap_for_free_delivery"] == 199 and p["anchor_starter_credit"] == 15
     assert p["pocket_presets"] == [600, 800, 1000] and p["pool_window_minutes"] == 15
 
@@ -334,9 +334,13 @@ def start_pool(c, ids, caps=(145, 120, 160, 140), text="veg thali"):
 
 def test_fee_ladder_is_proposed_and_needs_every_meal_within_199():
     pol = load_policy()
-    assert [delivery_fee(pol, n, [140] * n)["fee"] for n in (1, 2, 3, 4, 6)] == [39, 15, 0, 0, 0]
-    f = delivery_fee(pol, 3, [140, 120, 200])
-    assert f["fee"] == 39 and not f["eligible"] and not any(s["current"] for s in f["ladder"])
+    assert [delivery_fee(pol, n, [140] * n, 29)["fee"] for n in (1, 2, 3, 4, 6)] == [29, 15, 0, 0, 0]
+    assert delivery_fee(pol, 1, [140])["fee"] is None  # standard: unknown until Swiggy's bill is read
+    assert delivery_fee(pol, 1, [140], 29)["text"] == "Delivery ₹29 now, ₹15 at 2"
+    assert delivery_fee(pol, 2, [140, 130], 29)["text"] == "Delivery ₹15 now, free at 3"
+    assert delivery_fee(pol, 3, [140, 130, 150], 29)["text"] == "Delivery free"
+    f = delivery_fee(pol, 3, [140, 120, 200], 29)
+    assert f["fee"] == 29 and not f["eligible"] and not any(s["current"] for s in f["ladder"])
     assert delivery_fee(pol, 2, [199, 199])["eligible"] and delivery_fee(pol, 2, [140, 140])["label"] == "Proposed"
     assert starter_credit(pol, 1) == 0 and starter_credit(pol, 2) == 15 and starter_credit(pol, 3) == 15
     assert slot_for(pol, "20:15") == "dinner" and slot_for(pol, "00:30") == "late_night"
@@ -348,7 +352,8 @@ def test_pool_from_captain_join_share_and_ladder_falls(hp):
     pool = start_pool(c, ids)
     code = pool["code"]
     assert pool["status"] == "OPEN" and len(pool["members"]) == 1 and pool["members"][0]["anchor"]
-    assert pool["fee_ladder"]["fee"] == 39 and pool["seconds_left"] == 900
+    real_delivery = pool["swiggy_delivery_charge"]["amount"]
+    assert pool["fee_ladder"]["fee"] == real_delivery and pool["seconds_left"] == 900
     assert pool["share"]["whatsapp"].startswith("https://wa.me/?text=") and f"/p/{code}" in pool["share"]["url"]
     assert pool["swiggy_delivery_charge"]["label"] == "Live from Swiggy"  # from the Captain's live bill
     assert [i["name"] for i in pool["invites"]] == ["Arpit", "Dhruv", "Jay"]
@@ -359,7 +364,8 @@ def test_pool_from_captain_join_share_and_ladder_falls(hp):
     fees.append(p["fee_ladder"]["fee"])
     p = c.post(f"/pools/{code}/join", json={"student_id": ids[2], "menu_item_id": "12"}).json()
     fees.append(p["fee_ladder"]["fee"])
-    assert fees == [39, 15, 0] and p["fee_ladder"]["ladder"][2]["current"]
+    assert fees == [real_delivery, 15, 0] and p["fee_ladder"]["ladder"][2]["current"]
+    assert p["fee_ladder"]["text"] == "Delivery free"
     assert fake.calls.count("get_restaurant_menu") <= 4  # menu cached for the pool (captain check + 1 read)
     assert c.get(f"/p/{code}").status_code == 200 and "HostelPool" in c.get(f"/p/{code}").text
     left = c.post(f"/pools/{code}/leave", json={"student_id": ids[2]}).json()

@@ -34,17 +34,29 @@ def address_index(policy: dict, gate: str | None) -> int:
     return gates[gate]
 
 
-def delivery_fee(policy: dict, pool_size: int, meal_prices: list) -> dict:
-    """PROPOSED falling delivery fee: the ladder price for this pool size, only if every meal is within
-    per_meal_cap_for_free_delivery; otherwise the solo price. Display only: shares use Swiggy's real bill."""
-    ladder = {int(k): v for k, v in policy["delivery_fee_by_pool_size"].items()}
+def delivery_fee(policy: dict, pool_size: int, meal_prices: list, standard: float | None = None) -> dict:
+    """PROPOSED delivery fee per order for this pool size (deck: standard alone, ₹15 for two, free from three),
+    only if every meal is within per_meal_cap_for_free_delivery; otherwise standard. "standard" is Swiggy's real
+    delivery charge read from the bill (None until a bill is read). Display only: shares use Swiggy's real bill."""
+    ladder = {int(k): (standard if v == "standard" else v) for k, v in policy["delivery_fee_by_pool_size"].items()}
     cap = policy["per_meal_cap_for_free_delivery"]
-    step = min(max(pool_size, 1), max(ladder))
+    top = max(ladder)
+    step = min(max(pool_size, 1), top)
     eligible = all(p <= cap for p in meal_prices)
     fee = ladder[step] if eligible else ladder[1]
-    return {"ladder": [{"size": k, "fee": v, "current": k == step and eligible} for k, v in sorted(ladder.items())],
-            "fee": fee, "each": round(fee / max(pool_size, 1), 2), "eligible": eligible, "meal_cap": cap,
-            "label": "Proposed"}
+
+    def say(v):
+        return "standard" if v is None else ("free" if v == 0 else f"₹{v:g}")
+    if not eligible:
+        label = f"Delivery {say(fee)}: a meal is over ₹{cap}"
+    elif step == top:
+        label = f"Delivery {say(fee)}"
+    else:
+        nxt = next(k for k in sorted(ladder) if k > step)
+        label = f"Delivery {say(fee)} now, {say(ladder[nxt])} at {nxt}"
+    return {"ladder": [{"size": k, "fee": v, "text": say(v), "plus": k == top, "current": k == step and eligible}
+                       for k, v in sorted(ladder.items())],
+            "fee": fee, "per": "order", "eligible": eligible, "meal_cap": cap, "text": label, "label": "Proposed"}
 
 
 def starter_credit(policy: dict, joiners: int) -> float:
