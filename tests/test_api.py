@@ -348,7 +348,7 @@ def test_tab_icons_are_svg_and_wallet_shows_total(env):
     c, *_ = env
     html = c.get("/").text
     nav = html[html.index('<nav class="tabs"'):html.index("</nav>")]
-    assert nav.count("<svg") == 3 and 'aria-hidden="true"' in nav
+    assert nav.count("<svg") == 4 and 'aria-hidden="true"' in nav
     for glyph in "◎◍▮":
         assert glyph not in html
     assert 'id="wallet-total"' in html

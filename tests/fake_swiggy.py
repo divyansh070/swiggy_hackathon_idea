@@ -77,6 +77,10 @@ class FakeMarket(FakeSwiggy):
         self.applied = None
         self.restaurants = [{"id": "R3", "name": "Late Night Rolls", "availabilityStatus": "OPEN", "avgRating": 4.0}]
         self.menus = {"R3": [{"id": "31", "name": "Paneer Roll", "price": 99, "isVeg": True, "inStock": 1}]}
+        for i in self.items:
+            self.menus.setdefault(i["restaurant_id"], []).append(
+                {"id": i["menu_item_id"], "name": i["name"], "price": i["price"], "isVeg": i["isVeg"],
+                 "inStock": i["inStock"]})
 
     async def call(self, name, **kw):
         check_allowed(name)
@@ -89,7 +93,8 @@ class FakeMarket(FakeSwiggy):
             return {"restaurants": self.restaurants, "hasMore": False}
         if name == "get_restaurant_menu":
             rid = kw["restaurantId"]
-            return {"restaurant": {"id": rid, "isOpen": rid not in self.closed},
+            names = {i["restaurant_id"]: i["restaurant_name"] for i in self.items}
+            return {"restaurant": {"id": rid, "name": names.get(rid, "Late Night Rolls"), "isOpen": rid not in self.closed},
                     "categories": [{"title": "All", "items": self.menus.get(rid, [])}]}
         if name == "update_food_cart":
             self.added, self.applied = kw["cartItems"], None

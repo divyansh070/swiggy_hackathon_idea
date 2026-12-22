@@ -35,3 +35,19 @@ read/search/cart tools only; every cart was flushed and read back empty. No orde
   the live card says "No live coupon applies". Coupon entry field names are therefore read defensively;
   the apply path is proven against the fake only.
 - Refit after the smoke: identical model (all new rows ₹0.00 error), nothing to save.
+
+## H3 — Anchor Hostel Pools
+- `src/pools.py` (`PoolBook`): pools + pool_members tables; OPEN → LOCKED, timer end < 3 → EXPIRED_UNDERFILLED →
+  RESOLVED (pay split fee / roll to next slot) or CANCELLED; anchor-only cancel/resolve/lock; 4-char join codes.
+- Pockets are debited only at checkout; joining checks the Pocket against the joiner's estimated share. So a
+  member whose dish sells out at lock is removed and "refunded" by never being charged (shown as such).
+- Lock = LIVE re-verify: cart with every member's dish, real bill, live coupons, flush + verify. Sold-out dish →
+  member removed and the cart re-priced; anchor's dish sold out → 409; changed prices → 409 `needs_reconfirm`
+  with the diff until the anchor accepts.
+- Proposed: falling delivery fee ladder (1 = ₹39 → 2 = ₹15 → 3+ = ₹0, only if every meal ≤ ₹199), shown next to
+  Swiggy's real delivery charge; ₹15 anchor starter credit at lock with ≥ 2 joiners (once, `pocket_credits`).
+- `/p/<code>` share page + WhatsApp `wa.me` link; joiners pick from `get_restaurant_menu` (cached per pool);
+  `DEMO_SPEED` (10 → 90-second pools), `DEMO_MODE=1` "Simulate a hostelmate joining" (uses the Captain's picks first).
+- UI polls every 2 s; a full pool whose timer ends is locked automatically.
+- LIVE (2 plans: Captain + lock): Pehli Rasoi, 4 × Normal thali; fee ladder 39 → 15 → 0; lock re-verify read
+  ₹528 (fee-model estimate ₹555, the 5% margin); shares 4 × ₹132 = ₹528; no coupon; starter credit ₹15; cart flushed and verified empty.

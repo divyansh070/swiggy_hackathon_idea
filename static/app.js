@@ -54,6 +54,11 @@ const FRIENDLY = {
   shortfall: "Someone can't cover their share right now. Top them up in Pocket, then confirm again.",
   no_balance: "These friends have ₹0. Top up their Pockets, or set a budget.",
   unknown_gate: "That gate isn't set up yet.",
+  pocket_short: "That Pocket can't cover this meal. Top it up first.",
+  over_cap: "That dish is over the cap.",
+  pool_closed: "This pool isn't taking that action any more.",
+  anchor_out_of_stock: "The anchor's dish sold out. Cancel this pool or start a new one.",
+  dish_not_found: "That dish isn't available right now.",
   price_changed: "Swiggy's price or stock changed. Find the meal again to see the new price.",
   duplicate_name: "There's already a friend with that name.",
   network: "Can't reach the server. Check your connection and try again.",
@@ -78,6 +83,7 @@ function show(screen) {
     else b.removeAttribute("aria-current");
   }
   if (screen === "insights") loadInsights();
+  if (screen === "pool") renderPool();
   window.scrollTo(0, 0);
 }
 
@@ -288,9 +294,13 @@ function renderPlan(p) {
         `${a.restaurant.name}: ≈${rupees(a.est_to_pay)} (estimate) · ${a.dishes.join(", ")}`)))),
     short && h("p", { class: "alert" }, "Someone's Pocket is short. Top them up, or lower their cap."),
     h("p", { class: "timer", id: "plan-timer" }),
-    h("div", { id: "plan-actions" },
-      h("button", { type: "button", class: "btn wide", id: "confirm", disabled: short, onclick: confirmPlan },
-        "Confirm (simulated)")));
+    h("div", { id: "plan-actions", class: "actions" },
+      p.join_pool && h("button", { type: "button", class: "btn", onclick: () => openPool(p.join_pool.code) },
+        `Join pool ${p.join_pool.code}`),
+      h("button", { type: "button", class: "btn", id: "start-pool", onclick: startPool },
+        `Start a pool as ${p.members[0].name}`),
+      h("button", { type: "button", class: "btn ghost", id: "confirm", disabled: short, onclick: confirmPlan },
+        "Order now without a pool (simulated)")));
   $("#plan-card").replaceChildren(card);
   startTimer(p.expires_at);
 }
@@ -344,6 +354,218 @@ async function confirmPlan(ev) {
       btn.disabled = false;
     }
   }
+}
+
+async function startPool(ev) {
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  try {
+    const p = await api("/pools", { plan_id: state.plan.plan_id });
+    stopTimer();
+    $("#pool-code").value = p.code;
+    history.replaceState(null, "", `/p/${p.code}`);
+    await openPool(p.code);
+  } catch (e) {
+    $("#plan-status").replaceChildren(h("div", { class: "alert" }, friendly(e)));
+    btn.disabled = false;
+  }
+}
+
+// ---------- anchor pools ----------
+
+state.pool = null;
+state.poll = null;
+state.lockTried = null;
+
+function stopPoll() {
+  clearInterval(state.poll);
+  state.poll = null;
+}
+
+async function openPool(code, quiet = false) {
+  if (!code) return;
+  try {
+    state.pool = await api(`/pools/${encodeURIComponent(code.toUpperCase())}`);
+    if (!quiet) show("pool");
+    renderPool();
+    stopPoll();
+    if (["OPEN", "EXPIRED_UNDERFILLED", "RESOLVED"].includes(state.pool.status)) {
+      state.poll = setInterval(refreshPool, 2000);
+    }
+  } catch (e) {
+    $("#pool-status").replaceChildren(h("div", { class: "alert" }, friendly(e)));
+  }
+}
+
+async function refreshPool() {
+  if (!state.pool || $("#pool").hidden) return;
+  try {
+    const p = await api(`/pools/${state.pool.code}`);
+    const changed = JSON.stringify(p) !== JSON.stringify(state.pool);
+    state.pool = p;
+    if (changed) renderPool();
+    if (p.lock_due && state.lockTried !== p.code && p.members.length >= 3) {  // timer ended full: lock now
+      state.lockTried = p.code;
+      lockPool(false);
+    }
+    if (!["OPEN", "EXPIRED_UNDERFILLED", "RESOLVED"].includes(p.status)) stopPoll();
+  } catch { /* keep the last view; next tick retries */ }
+}
+
+$("#pool-open").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  openPool($("#pool-code").value.trim());
+});
+
+const mmss = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+const STATUS_TEXT = {
+  OPEN: "Open", LOCKED: "Locked", CHECKED_OUT: "Checked out (simulated)", EXPIRED_UNDERFILLED: "Timer ended · underfilled",
+  RESOLVED: "Resolved", CANCELLED: "Cancelled", KITCHEN_CANCELLED: "Kitchen cancelled",
+};
+
+async function poolAction(path, body, okMsg) {
+  try {
+    state.pool = await api(`/pools/${state.pool.code}/${path}`, body);
+    if (okMsg) toast(okMsg);
+    renderPool();
+    await loadStudents();
+    return state.pool;
+  } catch (e) {
+    $("#pool-status").replaceChildren(h("div", { class: "alert" }, friendly(e)));
+    return null;
+  }
+}
+
+async function lockPool(accept) {
+  const status = $("#pool-status");
+  status.replaceChildren(h("div", { class: "loading" }, h("span", { class: "spinner", "aria-hidden": "true" }),
+    "Re-checking the cart on Swiggy (real bill, live coupons)…"));
+  try {
+    const r = await api(`/pools/${state.pool.code}/lock`, { student_id: state.pool.anchor_id, accept_changes: accept });
+    state.pool = r;
+    status.replaceChildren(...(r.removed || []).map((m) =>
+      h("div", { class: "alert" }, `${m.name}'s ${m.dish} sold out: removed, ${m.refund}.`)));
+    stopPoll();
+    renderPool();
+    await loadStudents();
+  } catch (e) {
+    if (e.code === "needs_reconfirm") {
+      const d = e.detail;
+      status.replaceChildren(h("div", { class: "alert" }, "Swiggy's prices changed since people joined:",
+        h("ul", {}, d.changes.map((c) => h("li", {}, `${c.name}: ${c.dish} ${rupees(c.was)} → ${rupees(c.now)}`))),
+        h("button", { type: "button", class: "btn wide", onclick: () => lockPool(true) }, "Accept new prices and lock")));
+    } else {
+      status.replaceChildren(h("div", { class: "alert" }, friendly(e)));
+    }
+  }
+}
+
+async function renderJoin(p, box) {
+  const inside = new Set(p.members.map((m) => m.student_id));
+  const people = state.students.filter((s) => !inside.has(s.id));
+  if (!people.length) return;
+  const who = h("select", { id: "join-who", "aria-label": "Who is joining" },
+    people.map((s) => h("option", { value: s.id }, `${s.name} · ${rupees(s.balance)}`)));
+  const cap = h("input", { id: "join-cap", type: "number", min: "1", max: "2000", placeholder: "Cap ₹ (optional)",
+    inputmode: "numeric", "aria-label": "Cap in rupees" });
+  const dish = h("select", { id: "join-dish", "aria-label": "Dish" }, h("option", {}, "Loading menu…"));
+  const loadMenu = async () => {
+    try {
+      const c = parseFloat(cap.value);
+      const items = await api(`/pools/${p.code}/menu${c > 0 ? `?cap=${c}` : ""}`);
+      dish.replaceChildren(...(items.length ? items.map((d) => h("option", { value: d.menu_item_id },
+        `${d.isVeg ? "🟢" : "🔴"} ${d.name} · ${rupees(d.price)}`)) : [h("option", { value: "" }, "Nothing within that cap")]));
+    } catch (e) {
+      dish.replaceChildren(h("option", { value: "" }, friendly(e)));
+    }
+  };
+  cap.addEventListener("change", loadMenu);
+  box.append(h("form", { class: "card", onsubmit: async (ev) => {
+    ev.preventDefault();
+    if (!dish.value) return;
+    const c = parseFloat(cap.value);
+    await poolAction("join", { student_id: Number(who.value), menu_item_id: dish.value, ...(c > 0 ? { cap: c } : {}) },
+      "Joined the pool");
+  } }, h("h3", {}, "Add a hostelmate"), who, h("div", { class: "row", style: "margin-top:8px" }, cap), dish,
+    h("button", { type: "submit", class: "btn wide" }, "Join pool")));
+  loadMenu();
+}
+
+function renderPool() {
+  const p = state.pool;
+  const box = $("#pool-body");
+  if (!p) return box.replaceChildren(h("p", { class: "hint" }, "Start a pool from the Captain, or open one by code."));
+  const anchor = p.members.find((m) => m.anchor);
+  const f = p.fee_ladder;
+  const locked = !!p.bill;
+  const actions = h("div", { class: "actions" });
+  if (p.joins_open && p.demo_mode) actions.append(h("button", { type: "button", class: "btn ghost",
+    onclick: () => poolAction("simulate-join", {}, "A hostelmate joined (demo)") }, "Simulate a hostelmate joining"));
+  if (p.can_lock) actions.append(h("button", { type: "button", class: "btn", onclick: () => lockPool(false) },
+    `Lock pool as ${anchor ? anchor.name : "anchor"}`));
+  if (p.status === "EXPIRED_UNDERFILLED") {
+    actions.append(h("p", { class: "hint" }, `Fewer than 3 joined. ${anchor ? anchor.name : "Anchor"}, choose:`),
+      h("button", { type: "button", class: "btn", onclick: () => poolAction("resolve", { student_id: p.anchor_id, choice: "pay_split_fee" }) },
+        "Go ahead, split the fee"),
+      h("button", { type: "button", class: "btn ghost", onclick: async () => {
+        const r = await poolAction("resolve", { student_id: p.anchor_id, choice: "roll" });
+        if (r && r.rolled_to) openPool(r.rolled_to);
+      } }, "Roll to the next slot"),
+      h("button", { type: "button", class: "btn ghost", onclick: () => poolAction("resolve", { student_id: p.anchor_id, choice: "cancel" }) },
+        "Cancel at ₹0"));
+  }
+  if (p.status === "LOCKED") actions.append(h("button", { type: "button", class: "btn", id: "checkout-btn",
+    onclick: () => openCheckout(p) }, "Checkout (simulated)"));
+  if (["OPEN", "EXPIRED_UNDERFILLED", "LOCKED"].includes(p.status)) actions.append(h("button", { type: "button",
+    class: "btn ghost", onclick: () => poolAction("cancel", { student_id: p.anchor_id }, "Pool cancelled") }, "Cancel pool"));
+
+  box.replaceChildren(h("article", { class: "card" },
+    h("div", { class: "row between" }, h("span", { class: "status" }, STATUS_TEXT[p.status] || p.status),
+      h("span", { class: "hint" }, `Code ${p.code} · ${p.slot.replace("_", " ")}`)),
+    h("h3", {}, p.restaurant.name),
+    h("p", { class: "meta" }, `Pickup: ${p.gate || "gate not set"}`),
+    p.status === "OPEN" && h("div", {}, h("div", { class: "countdown", id: "pool-timer" }, mmss(p.seconds_left)),
+      h("div", { class: "hint" }, p.joins_open ? "left to join" : "timer ended")),
+    h("h3", {}, `${p.members.length} in`),
+    h("ul", { class: "people" }, p.members.map((m) => h("li", {},
+      h("span", {}, h("strong", {}, m.name), m.anchor ? " (anchor)" : "", h("span", { class: "dish" }, `${m.dish} · ${rupees(m.price)}`)),
+      h("span", { class: "after" }, locked ? `pays ${rupees(m.share)}` : `≈ ${rupees(m.est_share)}`)))),
+    locked ? [h("p", { class: "hint" }, "Real bill ", live()), billTable(p.bill),
+      h("p", { class: p.coupon ? "save" : "hint" }, p.coupon ? `${p.coupon.code}: −${rupees(p.coupon.discount)} ` : "No live coupon applies", p.coupon && live())]
+      : h("p", { class: "hint" }, `Estimated total ≈ ${rupees(p.estimate.to_pay)} (fee model). The real bill is read from Swiggy at lock.`),
+    h("h3", {}, "Delivery fee ", proposed()),
+    h("div", { class: "ladder", role: "list", "aria-label": "Proposed falling delivery fee" },
+      f.ladder.map((st) => h("span", { role: "listitem", class: st.current ? "on" : "" },
+        `${st.size}${st.size === f.ladder[f.ladder.length - 1].size ? "+" : ""} · ₹${st.fee}`))),
+    h("p", { class: "hint" }, f.eligible ? `Now ₹${f.fee} for the pool (${rupees(f.each)} each).`
+      : `Ladder off: a meal is over ₹${f.meal_cap}.`,
+      " Swiggy's real delivery charge: ",
+      p.swiggy_delivery_charge.amount == null ? "read at lock" : (p.swiggy_delivery_charge.amount ? rupees(p.swiggy_delivery_charge.amount) : "Free"),
+      " ", p.swiggy_delivery_charge.amount != null && live()),
+    h("p", { class: "hint" }, proposed(), ` Anchor starter credit ₹${p.starter.amount} when ${p.starter.min_joiners}+ join`,
+      p.starter.credited ? ` — credited ${rupees(p.starter.credited)} to ${anchor ? anchor.name : "anchor"}'s Pocket.` : ` (${p.starter.joiners} so far).`),
+    p.joins_open && h("div", { class: "row" },
+      h("a", { class: "btn wa", href: p.share.whatsapp, target: "_blank", rel: "noopener" }, "Share on WhatsApp"),
+      h("button", { type: "button", class: "btn ghost", onclick: async () => {
+        try { await navigator.clipboard.writeText(p.share.url); toast("Link copied"); } catch { toast(p.share.url); }
+      } }, "Copy link")),
+    p.rolled_to && h("p", { class: "save" }, `Rolled into pool ${p.rolled_to}. `,
+      h("button", { type: "button", class: "btn ghost", onclick: () => openPool(p.rolled_to) }, "Open it")),
+    actions));
+  if (p.joins_open) renderJoin(p, box);
+}
+
+// countdown ticks locally between polls
+setInterval(() => {
+  const el = $("#pool-timer");
+  if (el && state.pool && state.pool.seconds_left > 0) {
+    state.pool.seconds_left -= 1;
+    el.textContent = mmss(state.pool.seconds_left);
+  }
+}, 1000);
+
+function openCheckout() {
+  toast("Checkout arrives in the next build step.");
 }
 
 // ---------- receipt ----------
@@ -448,4 +670,7 @@ async function loadInsights() {
 
 // ---------- start ----------
 
-loadStudents().catch((e) => toast(friendly(e)));
+loadStudents().then(() => {
+  const m = location.pathname.match(/^\/p\/([A-Za-z0-9]+)/);
+  if (m) openPool(m[1]);
+}).catch((e) => toast(friendly(e)));

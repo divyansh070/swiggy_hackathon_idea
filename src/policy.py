@@ -32,3 +32,39 @@ def address_index(policy: dict, gate: str | None) -> int:
     if gate not in gates:
         raise ValueError(f"unknown gate {gate!r}; known: {sorted(gates)}")
     return gates[gate]
+
+
+def delivery_fee(policy: dict, pool_size: int, meal_prices: list) -> dict:
+    """PROPOSED falling delivery fee: the ladder price for this pool size, only if every meal is within
+    per_meal_cap_for_free_delivery; otherwise the solo price. Display only: shares use Swiggy's real bill."""
+    ladder = {int(k): v for k, v in policy["delivery_fee_by_pool_size"].items()}
+    cap = policy["per_meal_cap_for_free_delivery"]
+    step = min(max(pool_size, 1), max(ladder))
+    eligible = all(p <= cap for p in meal_prices)
+    fee = ladder[step] if eligible else ladder[1]
+    return {"ladder": [{"size": k, "fee": v, "current": k == step and eligible} for k, v in sorted(ladder.items())],
+            "fee": fee, "each": round(fee / max(pool_size, 1), 2), "eligible": eligible, "meal_cap": cap,
+            "label": "Proposed"}
+
+
+def starter_credit(policy: dict, joiners: int) -> float:
+    """PROPOSED ₹ credit for the anchor when the pool locks with enough joiners (anchor not counted)."""
+    return float(policy["anchor_starter_credit"]) if joiners >= policy["starter_credit_min_joiners"] else 0.0
+
+
+def slot_for(policy: dict, hhmm: str) -> str:
+    """The slot this local time falls in, else the next one to open."""
+    def mins(t):
+        h, m = map(int, t.split(":"))
+        return h * 60 + m
+    now, slots = mins(hhmm), policy["slots"]
+    for name, (start, end) in slots.items():
+        s, e = mins(start), mins(end)
+        if (s <= now < e) if s < e else (now >= s or now < e):  # late_night wraps midnight
+            return name
+    return min(slots, key=lambda n: (mins(slots[n][0]) - now) % 1440)
+
+
+def next_slot(policy: dict, slot: str) -> str:
+    names = list(policy["slots"])
+    return names[(names.index(slot) + 1) % len(names)]

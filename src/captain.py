@@ -184,3 +184,13 @@ async def plan_pool(client, text: str, members: list, address_index: int, model:
             continue
         return {"request": req, "members": members, "options": options[:5], "live": {"option": opt, **live}}
     raise NoRestaurantFits("The best matches were closed or their carts didn't match. Try again in a bit.")
+
+
+def estimate(prices: list, model: dict, restaurant_id) -> dict:
+    """Fee-model C estimate of the bill and shares for these dish prices (before a live read)."""
+    item_total = sum(prices)
+    to_pay = estimate_to_pay(item_total, model["assumed_delivery"], model, restaurant_id, len(prices))
+    picks = [{"menu_item_id": str(i)} for i in range(len(prices))]
+    lines = [{"menu_item_id": str(i), "quantity": 1, "final_price": pr} for i, pr in enumerate(prices)]
+    sh = shares(picks, {"to_pay": to_pay, "discount": 0}, lines) if prices else []
+    return {"item_total": item_total, "to_pay": to_pay, "shares": [x / 100 for x in sh], "estimate": True}

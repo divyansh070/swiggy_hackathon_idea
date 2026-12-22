@@ -304,3 +304,201 @@ def test_captain_input_errors(hp):
     assert c.post("/captain", json={"members": [{"id": ids[0]}, {"id": ids[0]}], "text": "x"}).status_code == 400
     assert c.post("/captain", json={"members": [{"id": ids[0], "cap": -5}], "text": "x"}).status_code == 422
     assert fake.calls == []
+
+
+# --- H3: Anchor Pools ----------------------------------------------------------------------
+
+from datetime import timedelta  # noqa: E402
+
+from src.policy import delivery_fee, slot_for, starter_credit  # noqa: E402
+
+
+def pool_env(hp, demo=True, speed=1, **kw):
+    c, _, clock, ledger, pol = hp
+    fake = FakeMarket(**kw)
+
+    @asynccontextmanager
+    async def cf():
+        yield fake
+    app = create_app(ledger, cf, samples_path=Path(str(ledger.path)).with_name("s.jsonl"), fee_model=lambda: MODEL,
+                     policy=lambda: pol, demo_mode=demo, demo_speed=speed)
+    return TestClient(app), fake, clock, ledger
+
+
+def start_pool(c, ids, caps=(145, 120, 160, 140), text="veg thali"):
+    p = c.post("/captain", json={"members": [{"id": i, "cap": cp} for i, cp in zip(ids, caps)], "text": text}).json()
+    r = c.post("/pools", json={"plan_id": p["plan_id"]})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def test_fee_ladder_is_proposed_and_needs_every_meal_within_199():
+    pol = load_policy()
+    assert [delivery_fee(pol, n, [140] * n)["fee"] for n in (1, 2, 3, 4, 6)] == [39, 15, 0, 0, 0]
+    f = delivery_fee(pol, 3, [140, 120, 200])
+    assert f["fee"] == 39 and not f["eligible"] and not any(s["current"] for s in f["ladder"])
+    assert delivery_fee(pol, 2, [199, 199])["eligible"] and delivery_fee(pol, 2, [140, 140])["label"] == "Proposed"
+    assert starter_credit(pol, 1) == 0 and starter_credit(pol, 2) == 15 and starter_credit(pol, 3) == 15
+    assert slot_for(pol, "20:15") == "dinner" and slot_for(pol, "00:30") == "late_night"
+
+
+def test_pool_from_captain_join_share_and_ladder_falls(hp):
+    c, fake, clock, ledger = pool_env(hp)
+    ids = create_four(c)
+    pool = start_pool(c, ids)
+    code = pool["code"]
+    assert pool["status"] == "OPEN" and len(pool["members"]) == 1 and pool["members"][0]["anchor"]
+    assert pool["fee_ladder"]["fee"] == 39 and pool["seconds_left"] == 900
+    assert pool["share"]["whatsapp"].startswith("https://wa.me/?text=") and f"/p/{code}" in pool["share"]["url"]
+    assert pool["swiggy_delivery_charge"]["label"] == "Live from Swiggy"  # from the Captain's live bill
+    assert [i["name"] for i in pool["invites"]] == ["Arpit", "Dhruv", "Jay"]
+    fees = [pool["fee_ladder"]["fee"]]
+    menu = c.get(f"/pools/{code}/menu", params={"cap": 120, "veg": True}).json()
+    assert {d["name"] for d in menu} == {"Mini Thali", "Dal Rice"}
+    p = c.post(f"/pools/{code}/join", json={"student_id": ids[1], "menu_item_id": "13", "cap": 120}).json()
+    fees.append(p["fee_ladder"]["fee"])
+    p = c.post(f"/pools/{code}/join", json={"student_id": ids[2], "menu_item_id": "12"}).json()
+    fees.append(p["fee_ladder"]["fee"])
+    assert fees == [39, 15, 0] and p["fee_ladder"]["ladder"][2]["current"]
+    assert fake.calls.count("get_restaurant_menu") <= 4  # menu cached for the pool (captain check + 1 read)
+    assert c.get(f"/p/{code}").status_code == 200 and "HostelPool" in c.get(f"/p/{code}").text
+    left = c.post(f"/pools/{code}/leave", json={"student_id": ids[2]}).json()
+    assert [m["name"] for m in left["members"]] == ["Div", "Arpit"]
+    assert c.post(f"/pools/{code}/leave", json={"student_id": ids[0]}).status_code == 400  # anchor can't leave
+
+
+def test_join_rules_cap_shortfall_duplicate_and_bad_dish(hp):
+    c, *_ = pool_env(hp)
+    ids = create_four(c)
+    code = start_pool(c, ids)["code"]
+    r = c.post(f"/pools/{code}/join", json={"student_id": ids[1], "menu_item_id": "12", "cap": 120})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "over_cap"
+    r = c.post(f"/pools/{code}/join", json={"student_id": ids[3], "menu_item_id": "12"})  # Jay: ₹120 Pocket
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "pocket_short"
+    assert r.json()["detail"]["have"] == 120
+    r = c.post(f"/pools/{code}/join", json={"student_id": ids[0], "menu_item_id": "13"})
+    assert r.status_code == 400  # anchor already in
+    assert c.post(f"/pools/{code}/join", json={"student_id": ids[1], "menu_item_id": "21"}).status_code == 404
+    assert c.get("/pools/ZZZZ").status_code == 404
+
+
+def test_timer_expiry_underfilled_then_resolve_paths(hp):
+    c, fake, clock, ledger = pool_env(hp)
+    ids = create_four(c)
+    a = start_pool(c, ids)
+    c.post(f"/pools/{a['code']}/join", json={"student_id": ids[1], "menu_item_id": "13"})
+    clock.t = T0 + timedelta(minutes=15)
+    exp = c.get(f"/pools/{a['code']}").json()
+    assert exp["status"] == "EXPIRED_UNDERFILLED" and not exp["joins_open"]
+    assert c.post(f"/pools/{a['code']}/join", json={"student_id": ids[2], "menu_item_id": "12"}).status_code == 409
+    assert c.post(f"/pools/{a['code']}/resolve", json={"student_id": ids[1], "choice": "roll"}).status_code == 400
+    rolled = c.post(f"/pools/{a['code']}/resolve", json={"student_id": ids[0], "choice": "roll"}).json()
+    assert rolled["status"] == "RESOLVED" and rolled["resolution"] == "roll"
+    new = c.get(f"/pools/{rolled['rolled_to']}").json()
+    assert new["status"] == "OPEN" and new["slot"] != a["slot"] and [m["name"] for m in new["members"]] == ["Div", "Arpit"]
+    # another underfilled pool: cancel at ₹0, nothing debited
+    clock.t = T0 + timedelta(minutes=30)
+    c.get(f"/pools/{new['code']}")
+    gone = c.post(f"/pools/{new['code']}/resolve", json={"student_id": ids[0], "choice": "cancel"}).json()
+    assert gone["status"] == "CANCELLED" and ledger.rows("pocket_debits") == []
+
+
+def test_underfilled_pay_split_fee_then_lock(hp):
+    c, fake, clock, ledger = pool_env(hp)
+    ids = create_four(c)
+    a = start_pool(c, ids)["code"]
+    c.post(f"/pools/{a}/join", json={"student_id": ids[1], "menu_item_id": "13"})
+    clock.t = T0 + timedelta(minutes=16)
+    assert c.post(f"/pools/{a}/lock", json={"student_id": ids[0]}).status_code == 409  # must decide first
+    assert c.post(f"/pools/{a}/resolve", json={"student_id": ids[0], "choice": "pay_split_fee"}).json()["can_lock"]
+    locked = c.post(f"/pools/{a}/lock", json={"student_id": ids[0]}).json()
+    assert locked["status"] == "LOCKED" and locked["starter"]["credited"] == 0  # 1 joiner: no starter credit
+
+
+def test_full_pool_timer_end_lock_due_and_starter_credit_once(hp):
+    c, fake, clock, ledger = pool_env(hp)
+    ids = create_four(c)
+    code = start_pool(c, ids)["code"]
+    for sid, mid in ((ids[1], "13"), (ids[2], "12")):
+        c.post(f"/pools/{code}/join", json={"student_id": sid, "menu_item_id": mid})
+    clock.t = T0 + timedelta(minutes=15)
+    due = c.get(f"/pools/{code}").json()
+    assert due["status"] == "OPEN" and due["lock_due"] and not due["joins_open"]
+    before = {b["id"]: b["balance"] for b in ledger.balances()}
+    assert c.post(f"/pools/{code}/lock", json={"student_id": ids[1]}).status_code == 400  # only anchor
+    locked = c.post(f"/pools/{code}/lock", json={"student_id": ids[0]}).json()
+    assert locked["status"] == "LOCKED" and locked["bill_source"] == "Live from Swiggy"
+    assert sum(round(m["share"] * 100) for m in locked["members"]) == round(locked["bill"]["to_pay"] * 100)
+    assert locked["starter"]["credited"] == 15
+    after = {b["id"]: b["balance"] for b in ledger.balances()}
+    assert after[ids[0]] == before[ids[0]] + 15 and after[ids[1]] == before[ids[1]]  # only the starter credit
+    assert c.post(f"/pools/{code}/lock", json={"student_id": ids[0]}).status_code == 409  # already locked
+    assert [r["kind"] for r in ledger.rows("pocket_credits")] == ["starter"]
+    assert fake.added is None and fake.calls[-2:] == ["flush_food_cart", "get_food_cart"]
+
+
+def test_lock_price_change_needs_anchor_reconfirm(hp):
+    c, fake, clock, ledger = pool_env(hp)
+    ids = create_four(c)
+    code = start_pool(c, ids)["code"]
+    c.post(f"/pools/{code}/join", json={"student_id": ids[1], "menu_item_id": "13"})
+    fake.price_bump = {"13": 5}  # Mini Thali now ₹115
+    r = c.post(f"/pools/{code}/lock", json={"student_id": ids[0]})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "needs_reconfirm"
+    assert r.json()["detail"]["changes"] == [{"name": "Arpit", "dish": "Mini Thali", "was": 110, "now": 115}]
+    assert c.get(f"/pools/{code}").json()["status"] == "OPEN"
+    ok = c.post(f"/pools/{code}/lock", json={"student_id": ids[0], "accept_changes": True}).json()
+    assert ok["status"] == "LOCKED" and ok["members"][1]["price"] == 115
+
+
+def test_lock_out_of_stock_member_removed_and_not_charged(hp):
+    c, fake, clock, ledger = pool_env(hp)
+    ids = create_four(c)
+    code = start_pool(c, ids)["code"]
+    for sid, mid in ((ids[1], "13"), (ids[2], "12")):
+        c.post(f"/pools/{code}/join", json={"student_id": sid, "menu_item_id": mid})
+    fake.sold_out = {"12"}
+    before = {b["id"]: b["balance"] for b in ledger.balances()}
+    r = c.post(f"/pools/{code}/lock", json={"student_id": ids[0]}).json()
+    assert r["status"] == "LOCKED" and [m["name"] for m in r["members"]] == ["Div", "Arpit"]
+    assert r["removed"] == [{"name": "Dhruv", "dish": "Paneer Thali", "refund": "not charged (removed before checkout)"}]
+    assert {b["id"]: b["balance"] for b in ledger.balances()}[ids[2]] == before[ids[2]]
+    assert sum(round(m["share"] * 100) for m in r["members"]) == round(r["bill"]["to_pay"] * 100)
+    assert r["starter"]["credited"] == 0  # only 1 joiner left
+    fake.sold_out = {"11"}  # the anchor's own dish
+    other = start_pool(c, ids)["code"]
+    r = c.post(f"/pools/{other}/lock", json={"student_id": ids[0]})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "anchor_out_of_stock"
+
+
+def test_simulate_join_demo_only_uses_captain_invites(hp):
+    c, *_ = pool_env(hp, demo=False)
+    ids = create_four(c)
+    code = start_pool(c, ids)["code"]
+    assert c.post(f"/pools/{code}/simulate-join").status_code == 404
+    c2, *_ = pool_env(hp, demo=True, speed=10)
+    p = c2.post("/pools", json={"plan_id": c2.post("/captain", json={
+        "members": [{"id": i, "cap": 160} for i in ids[:3]], "text": "veg thali"}).json()["plan_id"]}).json()
+    assert p["seconds_left"] == 90  # DEMO_SPEED=10
+    for expect in (["Div", "Arpit"], ["Div", "Arpit", "Dhruv"], ["Div", "Arpit", "Dhruv", "Jay"]):
+        r = c2.post(f"/pools/{p['code']}/simulate-join")
+        if r.status_code == 409:  # Jay's ₹120 Pocket can't cover a meal: that's the shortfall demo
+            assert r.json()["detail"]["code"] == "pocket_short"
+            break
+        assert [m["name"] for m in r.json()["members"]] == expect
+
+
+def test_captain_suggests_joining_an_open_pool(hp):
+    c, *_ = pool_env(hp)
+    ids = create_four(c)
+    code = start_pool(c, ids, caps=(160,))["code"]
+    p = c.post("/captain", json={"members": [{"id": ids[1], "cap": 160}], "text": "veg thali"}).json()
+    assert p["join_pool"]["code"] == code
+
+
+def test_cancel_open_pool_by_anchor_only(hp):
+    c, *_ = pool_env(hp)
+    ids = create_four(c)
+    code = start_pool(c, ids)["code"]
+    assert c.post(f"/pools/{code}/cancel", json={"student_id": ids[1]}).status_code == 400
+    assert c.post(f"/pools/{code}/cancel", json={"student_id": ids[0]}).json()["status"] == "CANCELLED"

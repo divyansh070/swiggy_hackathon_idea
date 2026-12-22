@@ -52,6 +52,18 @@
       <div id="plan-card"></div>
     </section>
 
+    <!-- Anchor Pool room -->
+    <section id="pool" class="screen" aria-labelledby="pool-h" hidden>
+      <h2 id="pool-h">Hostel Pool</h2>
+      <form id="pool-open" class="row">
+        <label for="pool-code" class="sr-only">Pool code</label>
+        <input id="pool-code" placeholder="Pool code, e.g. K7QP" maxlength="8" autocomplete="off" autocapitalize="characters">
+        <button type="submit" class="btn">Open</button>
+      </form>
+      <div id="pool-status" role="status" aria-live="polite"></div>
+      <div id="pool-body"></div>
+    </section>
+
     <!-- Receipt -->
     <section id="receipt" class="screen" aria-labelledby="receipt-h" hidden>
       <h2 id="receipt-h">Receipt</h2>
@@ -87,6 +99,7 @@
   <nav class="tabs" aria-label="Screens">
     <button type="button" data-tab="wallet" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h14a2 2 0 0 1 2 2v3"/><path d="M3 5v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/><path d="M21 12h-4a2 2 0 0 0 0 4h4z"/></svg>Pocket</button>
     <button type="button" data-tab="meal"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.2a5 5 0 0 1 5.5 4.8"/></svg>Captain</button>
+    <button type="button" data-tab="pool"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Pool</button>
     <button type="button" data-tab="insights"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><rect x="5" y="11" width="3" height="7" rx="1"/><rect x="10.5" y="6" width="3" height="12" rx="1"/><rect x="16" y="13" width="3" height="5" rx="1"/></svg>Insights</button>
   </nav>
 

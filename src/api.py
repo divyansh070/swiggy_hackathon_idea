@@ -3,19 +3,25 @@
 uvicorn src.api:create_app --factory --workers 1
 Web app at /, JSON API alongside it. Errors are {"detail": {"code": ..., "message": ...}}.
 """
+import os
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 import anyio
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import captain, metrics
 from .accuracy import check as accuracy_check
-from .policy import address_index, load_policy, meals_left, typical_meal_cost
+from .policy import (address_index, delivery_fee, load_policy, meals_left, next_slot, slot_for, starter_credit,
+                     typical_meal_cost)
+from .pools import OverCap, PocketShort, PoolBook, PoolClosed, PoolError, seconds_left
 from .budget_engine import fee_breakdown, load_tax_model
 from .ledger import (MAX_TOP_UP, DuplicateName, InsufficientBalance, Ledger, LedgerError, NotFound,
                      PlanExpired)
@@ -23,6 +29,8 @@ from .planner import (SAMPLES_PATH, CartNotEmpty, NoFit, address_for, diff_bill,
                       price_cart, record_sample)
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+IST = ZoneInfo("Asia/Kolkata")
+MENU_PAGES = 3
 
 
 def fail(status: int, code: str, message: str, **extra):
@@ -58,6 +66,34 @@ class CaptainIn(BaseModel):
     same_dish: bool = False
 
 
+class PoolIn(BaseModel):
+    plan_id: int | None = None                       # from a Captain result: anchor = its first member
+    anchor_id: int | None = None                     # or: anchor + restaurant + dish
+    restaurant_id: str | None = Field(default=None, max_length=40)
+    menu_item_id: str | None = Field(default=None, max_length=40)
+    cap: float | None = Field(default=None, gt=0, le=2000)
+
+
+class JoinIn(BaseModel):
+    student_id: int
+    menu_item_id: str = Field(min_length=1, max_length=40)
+    cap: float | None = Field(default=None, gt=0, le=2000)
+
+
+class ActorIn(BaseModel):
+    student_id: int
+
+
+class ResolveIn(BaseModel):
+    student_id: int
+    choice: Literal["pay_split_fee", "roll", "cancel"]
+
+
+class LockIn(BaseModel):
+    student_id: int
+    accept_changes: bool = False  # anchor re-confirms after seeing a price diff
+
+
 class PlanIn(BaseModel):
     members: list[int] = Field(min_length=1, max_length=20)
     query: str = Field(min_length=1, max_length=80)
@@ -75,11 +111,19 @@ async def _swiggy():
 
 
 def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
-               samples_path: Path = SAMPLES_PATH, fee_model=load_tax_model, policy=load_policy) -> FastAPI:
+               samples_path: Path = SAMPLES_PATH, fee_model=load_tax_model, policy=load_policy,
+               demo_mode: bool | None = None, demo_speed: float | None = None) -> FastAPI:
     """client_factory: () -> async context manager yielding a client with `async call()`.
-    fee_model / policy: () -> dict, read per request so edits apply without a restart."""
+    fee_model / policy: () -> dict, read per request so edits apply without a restart.
+    demo_mode / demo_speed default to env DEMO_MODE=1 / DEMO_SPEED (10 -> a 15-min pool runs 90 s)."""
+    demo_mode = os.environ.get("DEMO_MODE") == "1" if demo_mode is None else demo_mode
+    demo_speed = float(os.environ.get("DEMO_SPEED", "1")) if demo_speed is None else demo_speed
+    if demo_speed <= 0:
+        raise ValueError("DEMO_SPEED must be > 0")
     app = FastAPI(title="HostelPool", description="Prototype on Swiggy MCP. No orders, no payments.")
     ledger = ledger or Ledger()
+    book = PoolBook(ledger)
+    menus = {}  # pool code -> (expires_at, dishes): one menu read per pool lifetime
     # One Swiggy account = one cart: two plans at once would overwrite each other's cart.
     # ponytail: in-process lock, so run a single worker; move to a DB/redis lock for more.
     cart_lock = anyio.Lock()
@@ -95,6 +139,14 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
             fail(409, "shortfall", str(e), check_budget=e.check)
         except PlanExpired as e:
             fail(410, "plan_expired", str(e))
+        except PocketShort as e:
+            fail(409, "pocket_short", str(e), need=e.need, have=e.have)
+        except OverCap as e:
+            fail(422, "over_cap", str(e))
+        except PoolClosed as e:
+            fail(409, "pool_closed", str(e))
+        except PoolError as e:
+            fail(400, "pool_error", str(e))
         except LedgerError as e:
             fail(400, "bad_request", str(e))
 
@@ -267,7 +319,229 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
         }
 
     def open_pools():
-        return {}  # H3 fills this from the pools table
+        return book.open_by_restaurant()
+
+    # --- Anchor Pools -------------------------------------------------------------------------
+
+    def window():
+        return timedelta(minutes=policy()["pool_window_minutes"]) / demo_speed
+
+    def need_for(prices: list, rid, who: int) -> float:
+        """Estimated share of member `who` (index) if the pool had these dishes."""
+        return captain.estimate(prices, fee_model(), rid)["shares"][who]
+
+    async def menu_for(pool: dict) -> list:
+        hit = menus.get(pool["code"])
+        if hit and hit[0] > ledger.now():
+            return hit[1]
+        dishes = []
+        async with client_factory() as client:
+            addr = await address_for(client, pool["address_index"])
+            for page in range(1, MENU_PAGES + 1):
+                m = await client.call("get_restaurant_menu", restaurantId=pool["restaurant"]["id"],
+                                      addressId=addr["id"], page=page, pageSize=8)
+                for cat in m.get("categories", []):
+                    for group in [cat, *cat.get("subcategories", [])]:
+                        dishes += [{"menu_item_id": str(d["id"]), "name": d["name"], "price": d["price"],
+                                    "isVeg": d.get("isVeg"), "inStock": d.get("inStock", 1)}
+                                   for d in group.get("items", [])]
+                if not m.get("hasMore") and not (m.get("pagination") or {}).get("hasMore"):
+                    break
+        dishes = list({d["menu_item_id"]: d for d in dishes}.values())
+        menus[pool["code"]] = (datetime.fromisoformat(pool["closes_at"]) + timedelta(minutes=30), dishes)
+        return dishes
+
+    def pool_view(pool: dict, request: Request | None = None) -> dict:
+        pol, model = policy(), fee_model()
+        rid, members = pool["restaurant"]["id"], pool["members"]
+        prices = [m["price"] for m in members]
+        locked = pool["status"] in ("LOCKED", "CHECKED_OUT", "KITCHEN_CANCELLED") and pool["live"]
+        est = captain.estimate(prices, model, rid)
+        now = ledger.now()
+        left = seconds_left(pool, now)
+        base = str(request.base_url).rstrip("/") if request else ""
+        link = f"{base}/p/{pool['code']}"
+        fee = delivery_fee(pol, len(members), prices)
+        text = (f"HostelPool at {pool['restaurant']['name']} → {pool['gate'] or 'our gate'}. "
+                f"{len(members)} in, delivery fee now ₹{fee['fee']} (Proposed). "
+                f"Add your dish before {datetime.fromisoformat(pool['closes_at']).astimezone(IST):%H:%M}: {link}")
+        real = (pool["live"] or {}).get("bill")
+        return {
+            **pool,
+            "members": [{**m, "est_share": est["shares"][i] if not locked else None} for i, m in enumerate(members)],
+            "bill": real if locked else None, "bill_source": "Live from Swiggy" if locked else None,
+            "estimate": None if locked else est,
+            "coupon": (pool["live"] or {}).get("coupon") if locked else None,
+            "fee_ladder": fee,
+            "swiggy_delivery_charge": {"amount": real["delivery_charge"] if real else None,
+                                       "label": "Live from Swiggy" if real else "read at lock"},
+            "starter": {"amount": float(pol["anchor_starter_credit"]), "min_joiners": pol["starter_credit_min_joiners"],
+                        "joiners": len(members) - 1, "credited": pool["starter_credit"], "label": "Proposed"},
+            "seconds_left": left, "now": now.isoformat(timespec="seconds"),
+            "joins_open": pool["status"] == "OPEN" and left > 0,
+            "can_lock": pool["status"] == "OPEN" or (pool["status"] == "RESOLVED" and pool["resolution"] == "pay_split_fee"),
+            "lock_due": pool["status"] == "OPEN" and left == 0,  # timer ended full: anchor locks now
+            "share": {"url": link, "text": text, "whatsapp": "https://wa.me/?text=" + quote(text)},
+            "demo_mode": demo_mode, "demo_speed": demo_speed,
+            "order_placed": False,
+        }
+
+    @app.post("/pools", status_code=201)
+    async def create_pool(body: PoolIn, request: Request):
+        pol = policy()
+        slot = slot_for(pol, ledger.now().astimezone(IST).strftime("%H:%M"))
+        if body.plan_id is not None:
+            r = ledger_call(ledger.plan_state, body.plan_id)["result"]
+            if "picks" not in r:
+                fail(400, "bad_request", "that plan isn't a Captain result")
+            anchor, *rest = r["picks"]
+            pockets = {b["id"]: b for b in ledger.balances()}
+            gate = pockets[anchor["member_id"]]["gate"]
+            dish = {"menu_item_id": anchor["menu_item_id"], "name": anchor["dish"], "price": anchor["price"]}
+            prices = [anchor["price"]]
+            pool = ledger_call(lambda: book.create(
+                anchor["member_id"], r["restaurant"], dish, gate=gate, address_index=r["address"]["index"], slot=slot,
+                window=window(), cap=anchor.get("cap"), invites=rest,
+                live={"bill": r["bill"], "coupon": r.get("coupon"), "source": "captain"},
+                need=need_for(prices, r["restaurant"]["id"], 0)))
+            return pool_view(pool, request)
+        if body.anchor_id is None or not body.restaurant_id or not body.menu_item_id:
+            fail(400, "bad_request", "give plan_id, or anchor_id + restaurant_id + menu_item_id")
+        pockets = {b["id"]: b for b in ledger.balances()}
+        if body.anchor_id not in pockets:
+            fail(404, "not_found", f"unknown student id {body.anchor_id}")
+        gate = pockets[body.anchor_id]["gate"]
+        try:
+            idx = address_index(pol, gate)
+        except ValueError as e:
+            fail(400, "unknown_gate", str(e))
+        probe = {"code": f"new-{body.restaurant_id}", "address_index": idx, "restaurant": {"id": body.restaurant_id},
+                 "closes_at": (ledger.now() + window()).isoformat()}
+        dishes = await menu_for(probe)
+        d = next((x for x in dishes if x["menu_item_id"] == body.menu_item_id and x["inStock"]), None)
+        if d is None:
+            fail(404, "dish_not_found", "that dish isn't on this restaurant's menu right now")
+        async with client_factory() as client:
+            addr = await address_for(client, idx)
+            m = await client.call("get_restaurant_menu", restaurantId=body.restaurant_id, addressId=addr["id"], pageSize=1)
+        if not m["restaurant"].get("isOpen"):
+            fail(409, "restaurant_closed", "that restaurant is closed right now")
+        pool = ledger_call(lambda: book.create(
+            body.anchor_id, {"id": body.restaurant_id, "name": m["restaurant"].get("name", "Restaurant")}, d,
+            gate=gate, address_index=idx, slot=slot, window=window(), cap=body.cap,
+            need=need_for([d["price"]], body.restaurant_id, 0)))
+        menus[pool["code"]] = menus.pop(probe["code"])
+        return pool_view(pool, request)
+
+    @app.get("/pools/{code}")
+    def get_pool(code: str, request: Request):
+        return pool_view(ledger_call(book.get, code), request)
+
+    @app.get("/pools/{code}/menu")
+    async def pool_menu(code: str, cap: float | None = None, veg: bool = False):
+        pool = ledger_call(book.get, code)
+        dishes = await menu_for(pool)
+        return [d for d in dishes if d["inStock"] and (cap is None or d["price"] <= cap) and (not veg or d["isVeg"])]
+
+    async def do_join(code, sid, dish, cap, request):
+        pool = ledger_call(book.get, code)
+        prices = [m["price"] for m in pool["members"]] + [dish["price"]]
+        need = need_for(prices, pool["restaurant"]["id"], len(prices) - 1)
+        return pool_view(ledger_call(book.join, code, sid, dish, cap, need), request)
+
+    @app.post("/pools/{code}/join")
+    async def join_pool(code: str, body: JoinIn, request: Request):
+        pool = ledger_call(book.get, code)
+        dish = next((d for d in await menu_for(pool) if d["menu_item_id"] == body.menu_item_id), None)
+        if dish is None or not dish["inStock"]:
+            fail(404, "dish_not_found", "pick a dish that's on this restaurant's menu and in stock")
+        return await do_join(code, body.student_id, dish, body.cap, request)
+
+    @app.post("/pools/{code}/simulate-join")
+    async def simulate_join(code: str, request: Request):
+        """DEMO_MODE only: the next Captain invite (or another hostelmate) adds a dish."""
+        if not demo_mode:
+            fail(404, "not_found", "demo helpers are off (set DEMO_MODE=1)")
+        pool = ledger_call(book.get, code)
+        inside = {m["student_id"] for m in pool["members"]}
+        for inv in pool["invites"]:
+            if inv["member_id"] not in inside:
+                dish = {"menu_item_id": inv["menu_item_id"], "name": inv["dish"], "price": inv["price"]}
+                return await do_join(code, inv["member_id"], dish, inv.get("cap"), request)
+        others = sorted((b for b in ledger.balances() if b["id"] not in inside), key=lambda b: -b["balance"])
+        if not others:
+            fail(409, "no_one_left", "every hostelmate is already in this pool")
+        cap = policy()["per_meal_cap_for_free_delivery"]
+        options = sorted((d for d in await menu_for(pool) if d["inStock"] and d["price"] <= cap),
+                         key=lambda d: -d["price"])
+        if not options:
+            fail(409, "no_dish", "no dish within the free-delivery cap on this menu")
+        return await do_join(code, others[0]["id"], options[0], None, request)
+
+    @app.post("/pools/{code}/leave")
+    def leave_pool(code: str, body: ActorIn, request: Request):
+        return pool_view(ledger_call(book.leave, code, body.student_id), request)
+
+    @app.post("/pools/{code}/cancel")
+    def cancel_pool(code: str, body: ActorIn, request: Request):
+        return pool_view(ledger_call(book.cancel, code, body.student_id), request)
+
+    @app.post("/pools/{code}/resolve")
+    def resolve_pool(code: str, body: ResolveIn, request: Request):
+        pool = ledger_call(book.get, code)
+        res = ledger_call(lambda: book.resolve(code, body.student_id, body.choice, window=window(),
+                                               next_slot=next_slot(policy(), pool["slot"])))
+        return pool_view(res, request)
+
+    @app.post("/pools/{code}/lock")
+    async def lock_pool(code: str, body: LockIn, request: Request):
+        """LIVE re-verify: build the cart with every member's dish, read the real bill, try live coupons,
+        flush. Sold-out dishes: those members are removed (nothing was charged). Changed prices: 409 with
+        the diff until the anchor re-confirms (accept_changes). Then shares freeze and the pool locks."""
+        pool = ledger_call(book.lockable, code, body.student_id)
+        rid, name = pool["restaurant"]["id"], pool["restaurant"]["name"]
+        removed = []
+        async with cart_lock:
+            try:
+                async with client_factory() as client:
+                    addr = await address_for(client, pool["address_index"])
+                    for _ in range(2):  # a sold-out removal changes the cart: price it again once
+                        members = pool["members"]
+                        picks = [{"menu_item_id": m["menu_item_id"]} for m in members]
+                        want = captain.cart_items(picks)
+                        live = await price_cart(client, addr["id"], rid, name, want, coupons=True)
+                        if not live["bill"]:
+                            fail(502, "cart_failed", "Swiggy returned no cart; try again")
+                        diff = diff_bill({}, live["bill"], {i["menu_item_id"]: i["quantity"] for i in want}, live["lines"])
+                        oos = diff["out_of_stock"]
+                        if not oos:
+                            break
+                        if any(m["anchor"] and m["menu_item_id"] in oos for m in members):
+                            fail(409, "anchor_out_of_stock", "The anchor's dish sold out. Cancel, or start a new pool.")
+                        removed += ledger_call(book.remove_out_of_stock, code, oos)
+                        pool = ledger_call(book.get, code)
+                    else:
+                        fail(409, "stock_changed", "Dishes keep selling out; try locking again")
+            except CartNotEmpty as e:
+                fail(409, "cart_not_empty", str(e))
+        unit = {l["menu_item_id"]: l["final_price"] / l["quantity"] for l in live["lines"]}
+        changes = [{"name": m["name"], "dish": m["dish"], "was": m["price"], "now": unit[m["menu_item_id"]]}
+                   for m in pool["members"] if abs(unit[m["menu_item_id"]] - m["price"]) > 0.001]
+        refunded = [{"name": m["name"], "dish": m["dish"], "refund": "not charged (removed before checkout)"}
+                    for m in removed]
+        if changes and not body.accept_changes:
+            fail(409, "needs_reconfirm", "Swiggy's prices changed since people joined. Anchor: confirm the new prices.",
+                 changes=changes, removed=refunded, bill=live["bill"])
+        if changes:
+            ledger_call(book.update_prices, code, {m["menu_item_id"]: unit[m["menu_item_id"]] for m in pool["members"]})
+            pool = ledger_call(book.get, code)
+        members = pool["members"]
+        share_p = captain.shares([{"menu_item_id": m["menu_item_id"]} for m in members], live["bill"], live["lines"])
+        starter = starter_credit(policy(), len(members) - 1)
+        record_sample(live["bill_before"], len(members), rid, samples_path, item_count=len(members))
+        stored = {**live, "checked_at": ledger.now().isoformat(timespec="seconds"), "source": "lock"}
+        locked = ledger_call(book.lock, code, stored, {m["student_id"]: sp for m, sp in zip(members, share_p)}, starter)
+        return {**pool_view(locked, request), "removed": refunded, "price_changes": changes}
 
     @app.post("/confirm/{plan_id}")
     async def confirm(plan_id: int):
@@ -295,6 +569,10 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
     @app.get("/", include_in_schema=False)
     def index():
         return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/p/{code}", include_in_schema=False)
+    def share_page(code: str):
+        return FileResponse(STATIC_DIR / "index.html")  # the app opens the pool from the path
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app

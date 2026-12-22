@@ -17,6 +17,12 @@ Accuracy: [docs/accuracy_report.md](docs/accuracy_report.md)
 | Pool Captain: dishes per friend within caps, one restaurant | Rule-based parser + chooser over **live** `search_menu` (fallback `search_restaurants` + `get_restaurant_menu`) |
 | Captain's bill, coupon line | **Live from Swiggy**: mixed cart built, `fetch_food_coupons` / `apply_food_coupon` tried, cart-reported discount used, then flushed |
 | Per-person shares, savings vs solo | Our arithmetic on the real bill (exact to the paisa); "solo" cost is a fee-model estimate |
+| Anchor Pools: 15-min room, joins, timer, roll/cancel, join codes | **Simulated** room in our DB (`pools`, `pool_members`); `DEMO_SPEED` shortens the timer |
+| Joiners' dish list | **Live from Swiggy** (`get_restaurant_menu`, cached for the pool's lifetime) |
+| Lock re-verify (real bill, coupons, sold-out removal, price diff) | **Live from Swiggy**, cart flushed after |
+| Falling delivery fee 1 = ₹39 → 2 = ₹15 → 3+ = ₹0 (meals ≤ ₹199) | **Proposed**, display only; shown beside Swiggy's real delivery charge |
+| ₹15 anchor starter credit | **Proposed**; credited to the simulated Pocket |
+| WhatsApp share | A real `wa.me` link with the pool card text; joining happens in this app |
 | GST / platform / packaging split of "taxes & charges" | Our estimate (fee model C, fitted on real bills) |
 | Accuracy matrix (items, totals, rounding, split, fee model, flushed) | **Live** runs, see docs/accuracy_report.md |
 | Meal Pocket: weekly amount, balance, gate | **Simulated** ledger (`pockets`, `pocket_topups`, `pocket_debits`, `pocket_credits`, paise integers) |
