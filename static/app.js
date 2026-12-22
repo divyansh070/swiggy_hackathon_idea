@@ -49,6 +49,7 @@ async function api(path, body, method = "POST") {
 const FRIENDLY = {
   cart_not_empty: "Your Swiggy cart already has items. Empty it in the Swiggy app, then try again.",
   no_fit: "Nothing fits that budget. Try a bigger budget, fewer friends, or another dish.",
+  no_restaurant_fits: "No open restaurant has a dish within everyone's cap. Raise a cap or try another dish.",
   plan_expired: "This price is more than 15 minutes old, so it may have changed.",
   shortfall: "Someone can't cover their share right now. Top them up in Pocket, then confirm again.",
   no_balance: "These friends have ₹0. Top up their Pockets, or set a budget.",
@@ -183,37 +184,49 @@ $("#add-student").addEventListener("submit", async (ev) => {
   }
 });
 
-// ---------- group meal ----------
+// ---------- pool captain ----------
+
+state.order = [];  // selection order: first picked = anchor
+state.caps = {};
 
 function renderChips() {
   const box = $("#friend-chips");
   box.replaceChildren();
   if (!state.students.length) box.append(h("p", { class: "hint" }, "Add hostelmates in Pocket first."));
+  state.order = state.order.filter((id) => state.selected.has(id));
   for (const s of state.students) {
     box.append(h("button", {
       type: "button", class: "chip", "aria-pressed": String(state.selected.has(s.id)),
       onclick: () => {
-        state.selected.has(s.id) ? state.selected.delete(s.id) : state.selected.add(s.id);
+        if (state.selected.has(s.id)) state.selected.delete(s.id);
+        else { state.selected.add(s.id); state.order.push(s.id); }
         renderChips();
       },
     }, s.name));
   }
-  const pooled = state.students.filter((s) => state.selected.has(s.id)).reduce((t, s) => t + s.balance, 0);
-  $("#pooled").textContent = state.selected.size ? `Pooled balance ${rupees(Math.round(pooled * 100) / 100)}` : "";
+  const caps = $("#caps");
+  caps.replaceChildren(...state.order.map((id, i) => {
+    const s = state.students.find((x) => x.id === id);
+    return h("label", { for: `cap-${id}` }, `${s.name}${i === 0 ? " (anchor)" : ""} · cap ₹`,
+      h("input", { id: `cap-${id}`, type: "number", inputmode: "numeric", min: "1", max: "2000", step: "1",
+        placeholder: "from ask", value: state.caps[id] ?? "",
+        oninput: (ev) => { state.caps[id] = ev.target.value; } }));
+  }));
 }
 
 $("#plan-form").addEventListener("submit", (ev) => {
   ev.preventDefault();
-  if (!state.selected.size) {
-    toast("Pick at least one friend.");
+  if (!state.order.length) {
+    toast("Pick at least one hostelmate.");
     return;
   }
-  const budget = parseFloat($("#budget").value);
   state.lastPlanRequest = {
-    members: [...state.selected],
-    query: $("#query").value.trim(),
-    veg: $("#veg").checked,
-    ...(budget > 0 ? { budget } : {}),
+    members: state.order.map((id) => {
+      const cap = parseFloat(state.caps[id]);
+      return cap > 0 ? { id, cap } : { id };
+    }),
+    text: $("#query").value.trim(),
+    same_dish: $("#same-dish").checked,
   };
   findMeal();
 });
@@ -225,9 +238,9 @@ async function findMeal() {
   stopTimer();
   $("#plan-card").replaceChildren();
   status.replaceChildren(h("div", { class: "loading" }, h("span", { class: "spinner", "aria-hidden": "true" }),
-    "Asking Swiggy for the real bill… this takes a few seconds."));
+    "Captain is building the cart on Swiggy for the real bill…"));
   try {
-    state.plan = await api("/plan", state.lastPlanRequest);
+    state.plan = await api("/captain", state.lastPlanRequest);
     status.replaceChildren();
     renderPlan(state.plan);
   } catch (e) {
@@ -237,38 +250,47 @@ async function findMeal() {
   }
 }
 
-function renderPlan(p) {
-  const item = p.items[0];
-  const fb = p.fee_breakdown;
-  const short = !p.check_budget.fits;
-  const feeLines = [
-    ["GST (5%)", fb.gst], ["Platform fee", fb.platform_fee], ["Packaging", fb.packaging],
-    ["Small-cart fee", fb.small_cart_fee], ["Other", fb.other],
-  ].filter(([, v]) => v !== 0);
+const live = () => h("span", { class: "tag live" }, "Live from Swiggy");
+const proposed = () => h("span", { class: "tag proposed" }, "Proposed");
+const sim = (t = "Simulated") => h("span", { class: "tag sim" }, t);
+const CHECK_NAMES = { items: "items", item_total: "item total", to_pay: "to pay", split: "split", flushed: "cart emptied" };
 
+function billTable(b, before) {
+  return h("table", { class: "bill" }, h("tbody", {},
+    h("tr", {}, h("td", {}, "Food"), h("td", {}, rupees(b.item_total))),
+    h("tr", {}, h("td", {}, "Taxes & charges"), h("td", {}, rupees(b.taxes_and_charges))),
+    h("tr", {}, h("td", {}, "Delivery (Swiggy, real)"), h("td", {}, b.delivery_charge ? rupees(b.delivery_charge) : "Free")),
+    b.discount > 0 && h("tr", {}, h("td", {}, "Coupon"), h("td", {}, "−" + rupees(b.discount))),
+    before && before.to_pay !== b.to_pay && h("tr", { class: "sub" }, h("td", {}, "Before coupon"), h("td", {}, rupees(before.to_pay))),
+    h("tr", { class: "total" }, h("td", {}, "To pay"), h("td", {}, rupees(b.to_pay)))));
+}
+
+function renderPlan(p) {
+  const short = p.members.some((m) => m.short > 0);
   const card = h("article", { class: "card", "aria-labelledby": "plan-title" },
-    h("h3", { id: "plan-title" }, p.restaurant.name),
-    h("p", { class: "hint" }, `${item.name} × ${item.quantity}`),
-    h("table", { class: "bill" }, h("tbody", {},
-      h("tr", {}, h("td", {}, "Food"), h("td", {}, rupees(p.bill.item_total))),
-      h("tr", {}, h("td", {}, "GST + platform + packaging"), h("td", {}, rupees(p.bill.taxes_and_charges))),
-      feeLines.map(([k, v]) => h("tr", { class: "sub" }, h("td", {}, k), h("td", {}, rupees(v)))),
-      h("tr", {}, h("td", {}, "Delivery"), h("td", {}, p.bill.delivery_charge ? rupees(p.bill.delivery_charge) : "Free")),
-      h("tr", { class: "total" }, h("td", {}, "To pay"), h("td", {}, rupees(p.bill.to_pay))))),
-    h("p", { class: "hint" }, "Totals are Swiggy's real bill. The GST / platform / packaging split is our estimate."),
-    p.saving_per_person > 0 &&
-      h("p", { class: "save" }, `You save ${rupees(p.saving_per_person)} each vs ordering alone`),
-    h("h3", {}, "Split"),
-    h("ul", { class: "people" }, p.members.map((m) => h("li", { class: m.shortfall > 0 ? "short" : "" },
-      h("span", {}, h("strong", {}, m.name), " pays ", rupees(m.share)),
-      h("span", { class: "after" }, m.shortfall > 0
-        ? `short by ${rupees(m.shortfall)}`
-        : `${rupees(m.balance_after)} left`)))),
-    short && h("p", { class: "alert" },
-      `Short by ${rupees(p.check_budget.total_shortfall)} in total. Top up in Pocket, or pick a cheaper meal.`),
+    h("h3", { id: "plan-title" }, p.restaurant.name, p.rating ? ` · ★ ${p.rating}` : ""),
+    p.join_pool && h("p", { class: "save" }, `An open pool already exists here (code ${p.join_pool.code}). Join it instead!`),
+    h("p", { class: "hint" }, "Real bill ", live()),
+    billTable(p.bill, p.bill_before_coupon),
+    h("p", { class: p.coupon ? "save" : "hint" }, p.coupon_line, p.coupon ? " " : "", p.coupon && live()),
+    h("h3", {}, "Who pays what"),
+    h("ul", { class: "people" }, p.members.map((m) => h("li", { class: m.short > 0 ? "short" : "" },
+      h("span", {}, h("strong", {}, m.name), " pays ", rupees(m.share),
+        h("span", { class: "dish" }, `${m.dish} · ${rupees(m.price)}${m.cap ? ` (cap ₹${m.cap})` : ""}`)),
+      h("span", { class: "after" }, m.short > 0 ? `short by ${rupees(m.short)}`
+        : `${rupees(m.balance_after)} left · saves ${rupees(m.saving_vs_solo)}`)))),
+    h("p", { class: "hint" }, "Share = own dish + equal part of taxes/delivery − coupon (pro rata). ",
+      "“Saves” compares with ordering the same dish alone (fee model C estimate)."),
+    h("div", { class: "checks", "aria-label": "Accuracy checks on this live cart" },
+      Object.entries(CHECK_NAMES).map(([k, label]) => h("span", {}, `${p.accuracy[k] ? "✅" : "❌"} ${label}`))),
+    p.alternatives.length > 0 && h("details", {}, h("summary", {}, "Other restaurants that fit"),
+      h("ul", { class: "alts" }, p.alternatives.map((a) => h("li", {},
+        `${a.restaurant.name}: ≈${rupees(a.est_to_pay)} (estimate) · ${a.dishes.join(", ")}`)))),
+    short && h("p", { class: "alert" }, "Someone's Pocket is short. Top them up, or lower their cap."),
     h("p", { class: "timer", id: "plan-timer" }),
-    h("button", { type: "button", class: "btn wide", id: "confirm", disabled: short, onclick: confirmPlan },
-      "Confirm (simulated)"));
+    h("div", { id: "plan-actions" },
+      h("button", { type: "button", class: "btn wide", id: "confirm", disabled: short, onclick: confirmPlan },
+        "Confirm (simulated)")));
   $("#plan-card").replaceChildren(card);
   startTimer(p.expires_at);
 }
@@ -329,14 +351,14 @@ async function confirmPlan(ev) {
 function renderReceipt(o) {
   const name = (id) => (state.students.find((s) => s.id === id) || {}).name || "Friend";
   const balance = (id) => (state.students.find((s) => s.id === id) || {}).balance;
-  const item = o.items[0];
   $("#receipt-body").replaceChildren(h("article", { class: "card" },
     h("h3", {}, o.restaurant.name),
-    h("p", { class: "hint" }, `${item.name} × ${item.quantity} · ${new Date(o.ts).toLocaleString()}`),
+    h("p", { class: "hint" }, `${o.items.map((i) => `${i.name} × ${i.quantity}`).join(", ")} · ${new Date(o.ts).toLocaleString()}`),
     h("table", { class: "bill" }, h("tbody", {},
       h("tr", {}, h("td", {}, "Food"), h("td", {}, rupees(o.bill.item_total))),
-      h("tr", {}, h("td", {}, "GST + platform + packaging"), h("td", {}, rupees(o.bill.taxes_and_charges))),
+      h("tr", {}, h("td", {}, "Taxes & charges"), h("td", {}, rupees(o.bill.taxes_and_charges))),
       h("tr", {}, h("td", {}, "Delivery"), h("td", {}, o.bill.delivery_charge ? rupees(o.bill.delivery_charge) : "Free")),
+      o.bill.discount > 0 && h("tr", {}, h("td", {}, "Coupon"), h("td", {}, "−" + rupees(o.bill.discount))),
       h("tr", { class: "total" }, h("td", {}, "Total"), h("td", {}, rupees(o.bill.to_pay))))),
     h("ul", { class: "people" }, Object.entries(o.splits).map(([id, amt]) => h("li", {},
       h("span", {}, h("strong", {}, name(Number(id))), " paid ", rupees(amt)),

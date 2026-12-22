@@ -30,23 +30,23 @@
       </form>
     </section>
 
-    <!-- Group meal -->
+    <!-- Pool Captain -->
     <section id="meal" class="screen" aria-labelledby="meal-h" hidden>
-      <h2 id="meal-h">Group meal</h2>
+      <h2 id="meal-h">Pool Captain</h2>
+      <p class="hint">Each friend gets their own dish from one restaurant, within their own cap. Priced live on Swiggy.</p>
       <form id="plan-form">
         <fieldset>
-          <legend>Who's eating?</legend>
+          <legend>Who's eating? <span class="hint">(first = anchor)</span></legend>
           <div id="friend-chips" class="chips"></div>
         </fieldset>
-        <label for="query">Dish</label>
-        <input id="query" name="query" value="thali" maxlength="80" required>
+        <div id="caps" class="caps"></div>
+        <label for="query">Ask the Captain</label>
+        <input id="query" name="query" value="Veg ≤₹145" maxlength="120" required
+               placeholder="e.g. Veg ≤₹145, or paneer under 150 non-veg ok">
         <div class="row between">
-          <label class="switch"><input id="veg" type="checkbox" checked> Veg only</label>
-          <span id="pooled" class="hint"></span>
+          <label class="switch"><input id="same-dish" type="checkbox"> Same dish for all</label>
         </div>
-        <label for="budget">Budget (optional)</label>
-        <input id="budget" type="number" inputmode="decimal" min="1" step="1" placeholder="Default: everyone's balance">
-        <button id="find" type="submit" class="btn wide">Find meal</button>
+        <button id="find" type="submit" class="btn wide">Ask Captain</button>
       </form>
       <div id="plan-status" role="status" aria-live="polite"></div>
       <div id="plan-card"></div>
@@ -86,7 +86,7 @@
 
   <nav class="tabs" aria-label="Screens">
     <button type="button" data-tab="wallet" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h14a2 2 0 0 1 2 2v3"/><path d="M3 5v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/><path d="M21 12h-4a2 2 0 0 0 0 4h4z"/></svg>Pocket</button>
-    <button type="button" data-tab="meal"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.2a5 5 0 0 1 5.5 4.8"/></svg>Group meal</button>
+    <button type="button" data-tab="meal"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.2a5 5 0 0 1 5.5 4.8"/></svg>Captain</button>
     <button type="button" data-tab="insights"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><rect x="5" y="11" width="3" height="7" rx="1"/><rect x="10.5" y="6" width="3" height="12" rx="1"/><rect x="16" y="13" width="3" height="5" rx="1"/></svg>Insights</button>
   </nav>
 

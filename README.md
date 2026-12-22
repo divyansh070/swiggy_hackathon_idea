@@ -14,6 +14,9 @@ Accuracy: [docs/accuracy_report.md](docs/accuracy_report.md)
 | Dish search, menus, restaurant open/closed | **Live from Swiggy** (`search_menu`, `get_restaurant_menu`) |
 | Cart contents and the bill (item total, delivery, taxes & charges, to pay) | **Live from Swiggy**: cart built with `update_food_cart`, read with `get_food_cart`, then `flush_food_cart` and read back to verify it is empty |
 | Price re-check before debiting (`409 price_changed`) | **Live from Swiggy**: the cart is rebuilt and the bill compared |
+| Pool Captain: dishes per friend within caps, one restaurant | Rule-based parser + chooser over **live** `search_menu` (fallback `search_restaurants` + `get_restaurant_menu`) |
+| Captain's bill, coupon line | **Live from Swiggy**: mixed cart built, `fetch_food_coupons` / `apply_food_coupon` tried, cart-reported discount used, then flushed |
+| Per-person shares, savings vs solo | Our arithmetic on the real bill (exact to the paisa); "solo" cost is a fee-model estimate |
 | GST / platform / packaging split of "taxes & charges" | Our estimate (fee model C, fitted on real bills) |
 | Accuracy matrix (items, totals, rounding, split, fee model, flushed) | **Live** runs, see docs/accuracy_report.md |
 | Meal Pocket: weekly amount, balance, gate | **Simulated** ledger (`pockets`, `pocket_topups`, `pocket_debits`, `pocket_credits`, paise integers) |

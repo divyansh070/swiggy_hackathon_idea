@@ -13,13 +13,14 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import metrics
+from . import captain, metrics
+from .accuracy import check as accuracy_check
 from .policy import address_index, load_policy, meals_left, typical_meal_cost
 from .budget_engine import fee_breakdown, load_tax_model
 from .ledger import (MAX_TOP_UP, DuplicateName, InsufficientBalance, Ledger, LedgerError, NotFound,
                      PlanExpired)
 from .planner import (SAMPLES_PATH, CartNotEmpty, NoFit, address_for, diff_bill, load_samples, plan,
-                      price_cart)
+                      price_cart, record_sample)
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
@@ -44,6 +45,17 @@ class TopUpIn(BaseModel):
     student_id: int
     amount: float = Field(gt=0, le=MAX_TOP_UP)
     method: Literal["upi"] = "upi"  # simulated UPI sheet; no money moves
+
+
+class CaptainMember(BaseModel):
+    id: int
+    cap: float | None = Field(default=None, gt=0, le=2000)
+
+
+class CaptainIn(BaseModel):
+    members: list[CaptainMember] = Field(min_length=1, max_length=10)
+    text: str = Field(min_length=1, max_length=120)
+    same_dish: bool = False
 
 
 class PlanIn(BaseModel):
@@ -176,15 +188,86 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
             "order_placed": False,
         }
 
-    async def live_price(address_index, restaurant, cart_items):
+    async def live_price(address_index, restaurant, cart_items, coupons=False):
         """Rebuild a cart on Swiggy and read the real bill (flushed after). Maps cart errors."""
         async with cart_lock:
             try:
                 async with client_factory() as client:
                     addr = await address_for(client, address_index)
-                    return await price_cart(client, addr["id"], restaurant["id"], restaurant["name"], cart_items)
+                    return await price_cart(client, addr["id"], restaurant["id"], restaurant["name"], cart_items,
+                                            coupons=coupons)
             except CartNotEmpty as e:
                 fail(409, "cart_not_empty", str(e))
+
+    @app.post("/captain")
+    async def ask_captain(body: CaptainIn):
+        """Pool Captain: each friend's own dish from ONE restaurant, within their cap, priced live
+        (real bill + best live coupon), cart flushed. Saved as a plan with per-dish shares."""
+        ids = [m.id for m in body.members]
+        pockets = {b["id"]: b for b in ledger.balances()}
+        missing = [i for i in ids if i not in pockets]
+        if missing:
+            fail(404, "not_found", f"unknown student ids: {missing}")
+        if len(set(ids)) != len(ids):
+            fail(400, "bad_request", "members must be unique")
+        anchor_gate = pockets[ids[0]]["gate"]
+        try:
+            idx = address_index(policy(), anchor_gate)
+        except ValueError as e:
+            fail(400, "unknown_gate", str(e))
+        members = [{"id": m.id, "name": pockets[m.id]["name"], "cap": m.cap} for m in body.members]
+        model = fee_model()
+        async with cart_lock:
+            try:
+                async with client_factory() as client:
+                    res = await captain.plan_pool(client, body.text, members, idx, model, body.same_dish,
+                                                  open_pools=open_pools())
+            except captain.NoRestaurantFits as e:
+                fail(422, "no_restaurant_fits", str(e))
+            except CartNotEmpty as e:
+                fail(409, "cart_not_empty", str(e))
+        live = res["live"]
+        opt, bill, n = live["option"], live["bill"], len(members)
+        rid = opt["restaurant"]["id"]
+        record_sample(live["bill_before"], n, rid, samples_path, item_count=n)
+        share_p = captain.shares(opt["picks"], bill, live["lines"])
+        unit = {l["menu_item_id"]: l["final_price"] / l["quantity"] for l in live["lines"]}
+        rows = []
+        for pick, sp in zip(opt["picks"], share_p):
+            price = unit[pick["menu_item_id"]]
+            solo = captain.solo_cost(price, bill, model, rid)
+            bal = pockets[pick["member_id"]]["balance"]
+            rows.append({**pick, "price": price, "share": sp / 100, "solo_estimate": round(solo, 2),
+                         "saving_vs_solo": round(solo - sp / 100, 2), "balance": bal,
+                         "balance_after": round(bal - sp / 100, 2), "short": max(0, round(sp / 100 - bal, 2))})
+        items = [{**i, "name": next(p["dish"] for p in opt["picks"] if p["menu_item_id"] == i["menu_item_id"])}
+                 for i in captain.cart_items(opt["picks"])]
+        checks = accuracy_check({i["menu_item_id"]: i["quantity"] for i in items},
+                                {p["menu_item_id"]: p["price"] for p in opt["picks"]}, live["lines"], bill,
+                                [r["share"] for r in rows], model, rid, live["cart_empty_after_flush"])
+        result = {"restaurant": {"id": rid, "name": opt["restaurant"]["name"]}, "items": items, "bill": bill,
+                  "fees_per_person": round((bill["to_pay"] - bill["item_total"]) / n, 2),
+                  "address": {"index": idx}, "coupon": live["coupon"], "picks": opt["picks"]}
+        saved = ledger_call(ledger.save_plan, ids, body.text, result, dict(zip(ids, share_p)))
+        return {
+            "plan_id": saved["plan_id"], "expires_at": saved["expires_at"],
+            "request": res["request"], "restaurant": result["restaurant"], "rating": opt["restaurant"]["rating"],
+            "join_pool": opt["join_pool"],
+            "members": rows,
+            "bill": bill, "bill_before_coupon": live["bill_before"], "bill_source": "Live from Swiggy",
+            "coupon": live["coupon"],
+            "coupon_line": (f"{live['coupon']['code']}: −₹{live['coupon']['discount']:g} (live)" if live["coupon"]
+                            else "No live coupon applies"),
+            "estimate": {"to_pay": opt["est_to_pay"], "error": round(opt["est_to_pay"] - bill["to_pay"], 2)},
+            "alternatives": [{"restaurant": o["restaurant"], "est_to_pay": o["est_to_pay"], "join_pool": o["join_pool"],
+                              "dishes": [p["dish"] for p in o["picks"]]} for o in res["options"][1:4]],
+            "accuracy": checks,
+            "cart_empty_after_flush": live["cart_empty_after_flush"],
+            "order_placed": False,
+        }
+
+    def open_pools():
+        return {}  # H3 fills this from the pools table
 
     @app.post("/confirm/{plan_id}")
     async def confirm(plan_id: int):
@@ -194,7 +277,7 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
         if state["ready"]:
             r = state["result"]
             items = [{"menu_item_id": i["menu_item_id"], "quantity": i["quantity"]} for i in r["items"]]
-            fresh = await live_price(r["address"]["index"], r["restaurant"], items)
+            fresh = await live_price(r["address"]["index"], r["restaurant"], items, coupons=bool(r.get("coupon")))
             diff = diff_bill(r["bill"], fresh["bill"], {i["menu_item_id"]: i["quantity"] for i in items},
                              fresh["lines"])
             if diff["changed"]:

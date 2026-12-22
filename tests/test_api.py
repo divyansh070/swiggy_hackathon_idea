@@ -226,7 +226,7 @@ def test_web_app_is_served(env):
     html = r.text
     assert "<title>HostelPool</title>" in html
     assert "Built on Swiggy MCP · prototype: no real orders or payments" in html
-    for tab in ("Pocket", "Group meal", "Insights"):
+    for tab in ("Pocket", "Captain", "Insights"):
         assert tab in html
     for asset, kind in (("/static/app.js", "javascript"), ("/static/style.css", "text/css")):
         r = c.get(asset)

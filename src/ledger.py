@@ -260,10 +260,13 @@ class Ledger:
         shares = {m: to_paise(v) for m, v in split(to_pay, members).items()}
         return self._check(members, shares, bal)
 
-    def save_plan(self, members: list, query: str, result: dict) -> dict:
-        """Store a planner result with its split frozen, so confirm debits exactly what was shown."""
+    def save_plan(self, members: list, query: str, result: dict, shares_paise: dict | None = None) -> dict:
+        """Store a planner result with its split frozen, so confirm debits exactly what was shown.
+        shares_paise: {member: paise} (Captain's per-dish shares); default an equal split."""
         to_pay = result["bill"]["to_pay"]
-        shares = {m: to_paise(v) for m, v in split(to_pay, members).items()}
+        shares = shares_paise or {m: to_paise(v) for m, v in split(to_pay, members).items()}
+        if sorted(shares) != sorted(members) or sum(shares.values()) != to_paise(to_pay):
+            raise LedgerError("shares must cover every member and sum to to_pay")
         with self._tx(write_lock=True) as db:
             self._require_students(db, members)
             bill = {**result, "shares_paise": {str(m): p for m, p in shares.items()}}

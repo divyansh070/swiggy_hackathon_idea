@@ -63,12 +63,55 @@ async def flush_and_verify(client, address_id) -> bool:
     return not (left.get("data") or {}).get("items")
 
 
-async def price_cart(client, address_id, restaurant_id, restaurant_name, cart_items: list,
-                     log=lambda msg: None) -> dict:
-    """Build this exact cart, read Swiggy's real bill, flush, verify empty. Never orders.
+MAX_COUPON_TRIES = 3
 
-    Returns {bill, lines, cart_empty_after_flush}. Raises CartNotEmpty before touching a
-    cart that already has the user's items.
+
+def coupon_candidates(resp: dict) -> list:
+    """Codes from fetch_food_coupons, best hinted discount first; ones marked not applicable dropped.
+    Field names are read defensively: live runs so far returned no coupons (COD-only filter), and the
+    discount that counts is the one the cart reports after apply_food_coupon, not this hint."""
+    seen, out = set(), []
+    for sec in resp.get("coupon_sections") or []:
+        for c in sec.get("coupons") or sec.get("items") or []:
+            code = c.get("coupon_code") or c.get("code") or c.get("couponCode")
+            ok = c.get("is_applicable", c.get("isApplicable", c.get("applicable", True)))
+            if not code or ok is False or code in seen:
+                continue
+            seen.add(code)
+            hint = c.get("discount_amount") or c.get("discountAmount") or c.get("discount") or 0
+            out.append((code, float(hint) if isinstance(hint, (int, float)) else 0.0))
+    return sorted(out, key=lambda x: -x[1])
+
+
+async def _best_coupon(client, address_id, restaurant_id, restaurant_name):
+    """Try up to MAX_COUPON_TRIES live coupons; leave the best one (real discount > 0) applied.
+    Returns (code, cart data) or (None, None)."""
+    cands = coupon_candidates(await client.call("fetch_food_coupons", restaurantId=restaurant_id,
+                                                addressId=address_id))[:MAX_COUPON_TRIES]
+    best, last = (0.0, None, None), None
+    for code, _ in cands:
+        try:
+            await client.call("apply_food_coupon", couponCode=code, addressId=address_id)
+        except RuntimeError:
+            continue  # Swiggy refused this code for this cart
+        last = code
+        data = (await client.call("get_food_cart", addressId=address_id, restaurantName=restaurant_name))["data"]
+        if data and bill_of(data)["discount"] > best[0]:
+            best = (bill_of(data)["discount"], code, data)
+    if best[1] and best[1] != last:  # a later, worse code replaced it: put the best back
+        await client.call("apply_food_coupon", couponCode=best[1], addressId=address_id)
+        best = (*best[:2], (await client.call("get_food_cart", addressId=address_id,
+                                              restaurantName=restaurant_name))["data"])
+    return (best[1], best[2]) if best[1] else (None, None)
+
+
+async def price_cart(client, address_id, restaurant_id, restaurant_name, cart_items: list,
+                     coupons: bool = False, log=lambda msg: None) -> dict:
+    """Build this exact cart, read Swiggy's real bill (and, with coupons, the bill after the best live
+    coupon), flush, verify empty. Never orders.
+
+    Returns {bill, lines, cart_empty_after_flush} plus, with coupons, {bill_before, coupon}.
+    Raises CartNotEmpty before touching a cart that already has the user's items.
     """
     await require_empty_cart(client, address_id)
     try:
@@ -76,6 +119,12 @@ async def price_cart(client, address_id, restaurant_id, restaurant_name, cart_it
                           cartItems=cart_items, addressId=address_id)
         data = (await client.call("get_food_cart", addressId=address_id, restaurantName=restaurant_name))["data"]
         out = {"bill": bill_of(data) if data else None, "lines": cart_lines(data)}
+        if coupons and data:
+            code, after = await _best_coupon(client, address_id, restaurant_id, restaurant_name)
+            out["bill_before"] = out["bill"]
+            out["coupon"] = {"code": code, "discount": bill_of(after)["discount"]} if code else None
+            if after:
+                out.update(bill=bill_of(after), lines=cart_lines(after))
     finally:
         empty = await flush_and_verify(client, address_id)
         log("Cart emptied (no order placed)." if empty else "WARNING: cart not empty after flush")

@@ -150,3 +150,157 @@ def test_credits_are_ledger_rows_in_paise(hp):
         ledger.credit(sid, 5, "gift")  # only starter/refund
     with pytest.raises(LedgerError):
         ledger.credit(sid, 0, "refund")
+
+
+# --- H2: Pool Captain ----------------------------------------------------------------------
+
+from fake_swiggy import MARKET, FakeMarket, dish  # noqa: E402
+
+from src import captain  # noqa: E402
+
+MODEL = {**MODEL_C, "packaging": {}}  # FakeMarket charges no packaging
+
+
+@pytest.mark.parametrize("text,veg,cap,query", [
+    ("Veg ≤₹145", True, 145, "thali"),
+    ("paneer under 150 non-veg ok", False, 150, "paneer"),
+    ("veg thali below rs 120", True, 120, "thali"),
+    ("biryani", False, None, "biryani"),
+    ("nonveg rolls <= 99", False, 99, "rolls"),
+])
+def test_parse_request(text, veg, cap, query):
+    r = captain.parse(text)
+    assert (r["veg"], r["cap"], r["query"]) == (veg, cap, query)
+
+
+def members(*caps):
+    names = ["Div", "Arpit", "Dhruv", "Jay"]
+    return [{"id": i + 1, "name": names[i], "cap": c} for i, c in enumerate(caps)]
+
+
+def test_choose_mixed_cart_each_within_own_cap_from_one_restaurant():
+    opts = captain.choose(MARKET, members(145, 120, 160, 140), True, ["thali"], model=MODEL)
+    best = opts[0]
+    assert best["restaurant"]["id"] == "R1"
+    assert [(p["name"], p["dish"], p["price"]) for p in best["picks"]] == [
+        ("Div", "Veg Thali", 140), ("Arpit", "Mini Thali", 110), ("Dhruv", "Paneer Thali", 160),
+        ("Jay", "Veg Thali", 140)]
+    assert all(p["price"] <= p["cap"] for o in opts for p in o["picks"])
+    assert {p["menu_item_id"] for o in opts for p in o["picks"]} <= {"11", "12", "13", "14", "21", "23"}  # veg only
+
+
+def test_choose_drops_restaurant_where_someone_cannot_fit_and_same_dish_toggle():
+    opts = captain.choose(MARKET, members(145, 110), True, ["thali"], model=MODEL)
+    assert [o["restaurant"]["id"] for o in opts] == ["R1"]  # Campus Dhaba has no thali ≤ ₹145
+    assert captain.choose(MARKET, members(145, 100), True, ["thali"], model=MODEL) == []  # no thali ≤ ₹100
+    same = captain.choose(MARKET, members(145, 120), True, ["thali"], same_dish=True, model=MODEL)[0]
+    assert {p["dish"] for p in same["picks"]} == {"Mini Thali"}  # best dish under the lowest cap
+    assert captain.cart_items(same["picks"]) == [{"menu_item_id": "13", "quantity": 2}]
+
+
+def test_choose_open_pool_ranks_first():
+    opts = captain.choose(MARKET, members(200), False, ["thali"], model=MODEL, open_pools={"R2": {"code": "ABCD"}})
+    assert opts[0]["restaurant"]["id"] == "R2" and opts[0]["join_pool"] == {"code": "ABCD"}
+
+
+@pytest.mark.parametrize("to_pay,disc,prices", [(600, 0, [140, 110, 160, 140]), (551, 30, [140, 110, 160, 140]),
+                                                (164, 0, [119]), (333, 7.5, [99, 99, 101])])
+def test_shares_sum_exactly_to_to_pay(to_pay, disc, prices):
+    picks = [{"menu_item_id": str(i)} for i in range(len(prices))]
+    lines = [{"menu_item_id": str(i), "quantity": 1, "final_price": p} for i, p in enumerate(prices)]
+    out = captain.shares(picks, {"to_pay": to_pay, "discount": disc}, lines)
+    assert sum(out) == to_pay * 100
+    fees, items = (to_pay - sum(prices) + disc) * 100, sum(prices) * 100
+    for o, p in zip(out, prices):  # each share = own dish + equal fees − pro-rata discount, within rounding
+        assert abs(o - (p * 100 + fees / len(prices) - disc * 100 * p * 100 / items)) <= len(prices)
+
+
+def create_four(c, balances=(600, 600, 400, 120)):
+    ids = []
+    for name, bal in zip(["Div", "Arpit", "Dhruv", "Jay"], balances):
+        sid = c.post("/students", json={"name": name, "gate": GATE}).json()["id"]
+        if bal:
+            c.post("/topup", json={"student_id": sid, "amount": bal})
+        ids.append(sid)
+    return ids
+
+
+def captain_env(hp, **kw):
+    c, _, clock, ledger, pol = hp
+    fake = FakeMarket(**kw)
+
+    @asynccontextmanager
+    async def cf():
+        yield fake
+    app = create_app(ledger, cf, samples_path=c.app.state.samples if hasattr(c.app.state, "samples") else
+                     Path(str(ledger.path)).with_name("s.jsonl"), fee_model=lambda: MODEL, policy=lambda: pol)
+    return TestClient(app), fake, ledger
+
+
+def test_captain_live_card_mixed_cart_no_coupon(hp):
+    c, fake, ledger = captain_env(hp)
+    ids = create_four(c)
+    caps = [145, 120, 160, 140]
+    r = c.post("/captain", json={"members": [{"id": i, "cap": cp} for i, cp in zip(ids, caps)], "text": "Veg thali"})
+    assert r.status_code == 200, r.text
+    p = r.json()
+    assert p["restaurant"]["name"] == "Thali House" and p["bill_source"] == "Live from Swiggy"
+    assert p["bill"]["item_total"] == 550 and p["bill"]["to_pay"] == 595  # 550 + 27.5 + 17.98 = 595.48
+    assert p["coupon"] is None and p["coupon_line"] == "No live coupon applies"
+    assert sum(round(m["share"] * 100) for m in p["members"]) == 59500
+    assert [m["dish"] for m in p["members"]] == ["Veg Thali", "Mini Thali", "Paneer Thali", "Veg Thali"]
+    jay = p["members"][3]
+    assert jay["short"] > 0 and jay["balance_after"] < 0  # ₹120 Pocket can't cover a ₹151 share
+    assert all(m["saving_vs_solo"] > 0 for m in p["members"])
+    assert all(p["accuracy"][k] for k in ("items", "item_total", "to_pay", "split", "flushed"))
+    assert fake.calls[-2:] == ["flush_food_cart", "get_food_cart"] and fake.added is None
+    assert "update_food_cart" in fake.calls and p["order_placed"] is False
+    assert ledger.rows("plans")[0]["query"] == "Veg thali"
+
+
+def test_captain_applies_best_live_coupon_and_shares_still_sum(hp):
+    c, fake, _ = captain_env(hp, coupons=[("SMALL", 10, True), ("BIG", 40, True), ("NOPE", 99, False)])
+    ids = create_four(c)
+    p = c.post("/captain", json={"members": [{"id": i, "cap": 160} for i in ids], "text": "veg thali"}).json()
+    assert p["coupon"] == {"code": "BIG", "discount": 40.0} and p["coupon_line"] == "BIG: −₹40 (live)"
+    assert p["bill_before_coupon"]["to_pay"] - p["bill"]["to_pay"] == 40
+    assert sum(round(m["share"] * 100) for m in p["members"]) == round(p["bill"]["to_pay"] * 100)
+    assert "NOPE" not in str(fake.calls) and fake.calls.count("apply_food_coupon") == 3  # BIG, SMALL, BIG again
+    assert fake.added is None  # flushed
+
+
+def test_captain_coupon_refused_or_zero_means_no_coupon(hp):
+    c, *_ = captain_env(hp, coupons=[("ZERO", 0, True), ("BAD", 50, True)], refuse={"BAD"})
+    ids = create_four(c)
+    p = c.post("/captain", json={"members": [{"id": ids[0], "cap": 150}], "text": "veg thali"}).json()
+    assert p["coupon"] is None and p["coupon_line"] == "No live coupon applies"
+
+
+def test_captain_no_restaurant_fits_uses_fallback_then_422(hp):
+    c, fake, _ = captain_env(hp)
+    ids = create_four(c)
+    r = c.post("/captain", json={"members": [{"id": ids[0], "cap": 50}], "text": "veg thali"})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "no_restaurant_fits"
+    assert "search_restaurants" in fake.calls and "update_food_cart" not in fake.calls
+    ok = c.post("/captain", json={"members": [{"id": ids[0], "cap": 100}], "text": "veg roll"}).json()
+    assert ok["restaurant"]["name"] == "Late Night Rolls"  # found via restaurant search + menu
+
+
+def test_captain_skips_closed_restaurant_and_refuses_full_cart(hp):
+    c, fake, _ = captain_env(hp, closed={"R1"})
+    ids = create_four(c)
+    p = c.post("/captain", json={"members": [{"id": ids[0], "cap": 150}], "text": "veg thali"}).json()
+    assert p["restaurant"]["name"] == "Campus Dhaba"
+    c2, fake2, _ = captain_env(hp, existing_cart=True)
+    r = c2.post("/captain", json={"members": [{"id": ids[0], "cap": 150}], "text": "veg thali"})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "cart_not_empty"
+    assert "flush_food_cart" not in fake2.calls
+
+
+def test_captain_input_errors(hp):
+    c, fake, _ = captain_env(hp)
+    ids = create_four(c)
+    assert c.post("/captain", json={"members": [{"id": 999}], "text": "thali"}).status_code == 404
+    assert c.post("/captain", json={"members": [{"id": ids[0]}, {"id": ids[0]}], "text": "x"}).status_code == 400
+    assert c.post("/captain", json={"members": [{"id": ids[0], "cap": -5}], "text": "x"}).status_code == 422
+    assert fake.calls == []

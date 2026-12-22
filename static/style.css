@@ -127,3 +127,11 @@ dialog .row { justify-content: flex-end; margin-top: 12px; }
 .meals { font-weight: 700; color: var(--good); }
 select { width: 100%; font: inherit; padding: 12px; border: 1px solid var(--line); border-radius: 10px;
          background: var(--card); min-height: 44px; }
+.caps { display: grid; gap: 8px; margin-top: 10px; }
+.caps label { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 0;
+              font-weight: 600; }
+.caps input { width: 110px; }
+.checks { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; font-size: .8rem; }
+.checks span { background: var(--bg); border-radius: 8px; padding: 3px 8px; }
+.alts { margin: 8px 0 0; padding-left: 18px; color: var(--muted); font-size: .9rem; }
+.people .dish { display: block; font-size: .85rem; color: var(--muted); }
