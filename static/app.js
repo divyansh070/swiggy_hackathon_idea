@@ -58,6 +58,7 @@ const FRIENDLY = {
   pockets_short: "Someone's Pocket can't cover their share. Top them up, or pay by UPI/COD (simulated).",
   over_cap: "That dish is over the cap.",
   pool_closed: "This pool isn't taking that action any more.",
+  not_at_gate: "The bag isn't at the gate yet.",
   anchor_out_of_stock: "The anchor's dish sold out. Cancel this pool or start a new one.",
   dish_not_found: "That dish isn't available right now.",
   price_changed: "Swiggy's price or stock changed. Find the meal again to see the new price.",
@@ -85,6 +86,7 @@ function show(screen) {
   }
   if (screen === "insights") loadInsights();
   if (screen === "pool") renderPool();
+  if (screen === "meal") loadNearby();
   window.scrollTo(0, 0);
 }
 
@@ -272,11 +274,24 @@ function billTable(b, before) {
     h("tr", { class: "total" }, h("td", {}, "To pay"), h("td", {}, rupees(b.to_pay)))));
 }
 
+function nearbyCard(np) {
+  return h("div", { class: "card nearby" }, h("p", { class: "headline" }, np.text),
+    h("p", { class: "hint" }, `${np.restaurant} · pool ${np.code}`),
+    h("button", { type: "button", class: "btn wide", onclick: () => openPool(np.code) }, "Join pool"));
+}
+
+async function loadNearby() {
+  try {
+    const pools = await api("/pools", undefined, "GET");
+    $("#nearby").replaceChildren(...pools.slice(0, 1).map(nearbyCard));
+  } catch { $("#nearby").replaceChildren(); }
+}
+
 function renderPlan(p) {
   const short = p.members.some((m) => m.short > 0);
   const card = h("article", { class: "card", "aria-labelledby": "plan-title" },
     h("h3", { id: "plan-title" }, p.restaurant.name, p.rating ? ` · ★ ${p.rating}` : ""),
-    p.join_pool && h("p", { class: "save" }, `An open pool already exists here (code ${p.join_pool.code}). Join it instead!`),
+    p.join_pool && nearbyCard(p.join_pool),
     h("p", { class: "hint" }, "Real bill ", live()),
     billTable(p.bill, p.bill_before_coupon),
     h("p", { class: p.coupon ? "save" : "hint" }, p.coupon_line, p.coupon ? " " : "", p.coupon && live()),
@@ -296,8 +311,6 @@ function renderPlan(p) {
     short && h("p", { class: "alert" }, "Someone's Pocket is short. Top them up, or lower their cap."),
     h("p", { class: "timer", id: "plan-timer" }),
     h("div", { id: "plan-actions", class: "actions" },
-      p.join_pool && h("button", { type: "button", class: "btn", onclick: () => openPool(p.join_pool.code) },
-        `Join pool ${p.join_pool.code}`),
       h("button", { type: "button", class: "btn", id: "start-pool", onclick: startPool },
         `Start a pool as ${p.members[0].name}`),
       h("button", { type: "button", class: "btn ghost", id: "confirm", disabled: short, onclick: confirmPlan },
@@ -517,7 +530,7 @@ function renderPool() {
         "Cancel at ₹0"));
   }
   if (p.status === "LOCKED") actions.append(h("button", { type: "button", class: "btn", id: "checkout-btn",
-    onclick: () => openCheckout(p) }, "Checkout (simulated)"));
+    onclick: () => openCheckout(p) }, "Pay from Pocket"));
   if (["OPEN", "EXPIRED_UNDERFILLED", "LOCKED"].includes(p.status)) actions.append(h("button", { type: "button",
     class: "btn ghost", onclick: () => poolAction("cancel", { student_id: p.anchor_id }, "Pool cancelled") }, "Cancel pool"));
 
@@ -530,7 +543,7 @@ function renderPool() {
       p.stock_check.sold_out_at_open.length ? ` — sold out, not invited: ${p.stock_check.sold_out_at_open.join(", ")}.` : ""),
     p.status === "OPEN" && h("div", {}, h("div", { class: "countdown", id: "pool-timer" }, mmss(p.seconds_left)),
       h("div", { class: "hint" }, p.joins_open ? "left to join" : "timer ended")),
-    h("h3", {}, `${p.members.length} in`),
+    h("h3", {}, locked ? `Pool locked: ${p.members.length}` : `${p.members.length} in`),
     h("ul", { class: "people" }, p.members.map((m) => h("li", {},
       h("span", {}, h("strong", {}, m.name), m.anchor ? " (anchor)" : "", h("span", { class: "dish" }, `${m.dish} · ${rupees(m.price)}`)),
       h("span", { class: "after" }, locked ? `pays ${rupees(m.share)}` : `≈ ${rupees(m.est_share)}`)))),
@@ -590,19 +603,29 @@ function openCheckout(p) {
 function renderOrder(p) {
   const o = p.order;
   const t = p.tracking;
-  return h("article", { class: "card" },
-    h("p", { class: "badge" }, "SIMULATED — no order placed"),
-    h("p", { class: "hint" }, `Ref ${o.order_ref} · paid by ${({ pocket: "Meal Pockets", upi: "UPI (simulated)", cod: "COD (simulated)" })[o.method]}`),
-    h("h3", {}, "Gate pickup"),
-    h("ul", { class: "people" }, o.bags.map((b) => h("li", {}, h("strong", {}, b.label)))),
-    t && [h("h3", {}, "Tracking ", sim()),
-      h("ul", { class: "people" }, t.steps.map((st) => h("li", { class: st.done ? "" : "todo" },
-        h("span", {}, `${st.done ? "✅" : "⏳"} ${st.label}`),
-        h("span", { class: "after" }, new Date(st.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))))),
-      h("p", { class: "hint" }, t.etaMinutes > 0 ? `About ${Math.ceil(t.etaMinutes)} min to the gate.` : "At the gate. Show your PIN.")],
-    o.status === "KITCHEN_CANCELLED" && h("p", { class: "alert" }, "The kitchen cancelled. Every Pocket was refunded instantly."),
-    p.demo_mode && p.status === "CHECKED_OUT" && h("button", { type: "button", class: "btn ghost wide",
-      onclick: () => poolAction("simulate-kitchen-cancel", {}, "Kitchen cancelled: Pockets refunded") }, "Simulate kitchen cancel"));
+  const atGate = t && t.status === "AT_GATE";
+  return h("div", {},
+    h("article", { class: "card" },
+      h("p", { class: "badge" }, "SIMULATED — no order placed"),
+      h("p", { class: "hint" }, `Ref ${o.order_ref} · paid by ${({ pocket: "Swiggy Money (Pocket)", upi: "UPI (simulated)", cod: "COD (simulated)" })[o.method]}`),
+      t && [h("h3", {}, "Tracking ", sim()),
+        h("ul", { class: "people" }, t.steps.map((st) => h("li", { class: st.done ? "" : "todo" },
+          h("span", {}, `${st.done ? "✅" : "⏳"} ${st.label}`),
+          h("span", { class: "after" }, new Date(st.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))))),
+        h("p", { class: "hint" }, t.etaMinutes > 0 ? `About ${Math.ceil(t.etaMinutes)} min to the gate.` : "At the gate. Show your PIN.")],
+      o.status === "KITCHEN_CANCELLED" && h("p", { class: "alert" }, "The kitchen cancelled. Every Pocket was refunded instantly."),
+      p.demo_mode && p.status === "CHECKED_OUT" && h("button", { type: "button", class: "btn ghost wide",
+        onclick: () => poolAction("simulate-kitchen-cancel", {}, "Kitchen cancelled: Pockets refunded") }, "Simulate kitchen cancel")),
+    o.status !== "KITCHEN_CANCELLED" && o.bags.map((b) => h("article", { class: "card gate" },
+      h("p", { class: "hint" }, b.name),
+      h("h3", {}, `At ${p.pickup_point}`),
+      h("div", { class: "pin", "aria-label": `PIN ${b.pin}` }, b.pin),
+      h("p", {}, b.text),
+      b.collected_at ? h("p", { class: "save" }, "✅ Collected")
+        : h("button", { type: "button", class: "btn wide", disabled: !atGate,
+          title: atGate ? "" : "Waits until the bag is at the gate",
+          onclick: () => poolAction("collect", { student_id: b.student_id }, `${b.name}'s bag collected`) },
+        atGate ? "Collected" : "Collected (when at the gate)"))));
 }
 
 // ---------- receipt ----------

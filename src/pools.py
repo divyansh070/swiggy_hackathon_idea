@@ -49,6 +49,12 @@ CREATE TABLE IF NOT EXISTS pool_members (
     seq          INTEGER NOT NULL,                      -- join order; anchor is 0
     PRIMARY KEY (pool_id, student_id)
 );
+CREATE TABLE IF NOT EXISTS bag_collections (
+    pool_id    INTEGER NOT NULL REFERENCES pools(id),
+    student_id INTEGER NOT NULL REFERENCES students(id),
+    ts         TEXT NOT NULL,
+    PRIMARY KEY (pool_id, student_id)                      -- a bag is collected once
+);
 CREATE TABLE IF NOT EXISTS pool_orders (
     pool_id   INTEGER PRIMARY KEY REFERENCES pools(id),   -- one order per pool: idempotent checkout
     order_ref TEXT NOT NULL,
@@ -128,10 +134,14 @@ class PoolBook:
             return None
         pins = json.loads(o["pins"])
         members = self._members(db, p["id"])
+        got = dict(db.execute("SELECT student_id, ts FROM bag_collections WHERE pool_id = ?", (p["id"],)).fetchall())
+        n = len(members)
         return {"order_ref": o["order_ref"], "method": o["method"], "status": o["status"], "ts": o["ts"],
                 "simulated": True,
                 "bags": [{"student_id": m["student_id"], "name": m["name"], "pin": pins[str(m["student_id"])],
-                          "label": f"Bag {i}/{len(members)} · {m['name']} · PIN {pins[str(m['student_id'])]}"}
+                          "number": i, "of": n, "text": f"Bag {i} of {n}, labelled",
+                          "label": f"Bag {i}/{n} · {m['name']} · PIN {pins[str(m['student_id'])]}",
+                          "collected_at": got.get(m["student_id"])}
                          for i, m in enumerate(members, 1)]}
 
     def get(self, code: str) -> dict:
@@ -145,7 +155,7 @@ class PoolBook:
         now = self.ledger._ts()
         with self.ledger._tx() as db:
             rows = db.execute("SELECT * FROM pools WHERE status = 'OPEN' AND closes_at > ? ORDER BY id", (now,))
-            return {r["restaurant_id"]: {"code": r["code"], "closes_at": r["closes_at"],
+            return {r["restaurant_id"]: {"code": r["code"], "closes_at": r["closes_at"], "restaurant": r["restaurant"],
                                          "members": len(self._members(db, r["id"]))} for r in rows}
 
     def rows(self) -> list:
@@ -365,6 +375,18 @@ class PoolBook:
                        (p["id"], order_ref, method, "SIMULATED", json.dumps(pins), self.ledger._ts()))
             db.execute("UPDATE pools SET status = 'CHECKED_OUT' WHERE id = ?", (p["id"],))
             return {**self._view(db, self._row(db, code)), "already_checked_out": False}
+
+    def collect(self, code: str, sid: int) -> dict:
+        """The student picked up their labelled bag at the gate (after showing the PIN). Idempotent."""
+        with self.ledger._tx(write_lock=True) as db:
+            p = self._row(db, code)
+            if p["status"] != "CHECKED_OUT":
+                raise PoolClosed(f"pool {p['code']} is {p['status']}")
+            if not any(m["student_id"] == sid for m in self._members(db, p["id"])):
+                raise PoolError("no bag for that student in this pool")
+            db.execute("INSERT OR IGNORE INTO bag_collections (pool_id, student_id, ts) VALUES (?, ?, ?)",
+                       (p["id"], sid, self.ledger._ts()))
+            return self._view(db, p)
 
     def kitchen_cancel(self, code: str) -> dict:
         """The kitchen cancelled (demo): every Pocket debit for this pool is refunded at once."""

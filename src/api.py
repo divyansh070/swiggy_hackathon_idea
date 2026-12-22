@@ -4,6 +4,7 @@ uvicorn src.api:create_app --factory --workers 1
 Web app at /, JSON API alongside it. Errors are {"detail": {"code": ..., "message": ...}}.
 """
 import json
+import math
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -315,14 +316,14 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
         return {
             "plan_id": saved["plan_id"], "expires_at": saved["expires_at"],
             "request": res["request"], "restaurant": result["restaurant"], "rating": opt["restaurant"]["rating"],
-            "join_pool": opt["join_pool"],
+            "join_pool": nearby(opt["join_pool"]),
             "members": rows,
             "bill": bill, "bill_before_coupon": live["bill_before"], "bill_source": "Live from Swiggy",
             "coupon": live["coupon"],
             "coupon_line": (f"{live['coupon']['code']}: −₹{live['coupon']['discount']:g} (live)" if live["coupon"]
                             else "No live coupon applies"),
             "estimate": {"to_pay": opt["est_to_pay"], "error": round(opt["est_to_pay"] - bill["to_pay"], 2)},
-            "alternatives": [{"restaurant": o["restaurant"], "est_to_pay": o["est_to_pay"], "join_pool": o["join_pool"],
+            "alternatives": [{"restaurant": o["restaurant"], "est_to_pay": o["est_to_pay"], "join_pool": nearby(o["join_pool"]),
                               "dishes": [p["dish"] for p in o["picks"]]} for o in res["options"][1:4]],
             "accuracy": checks,
             "cart_empty_after_flush": live["cart_empty_after_flush"],
@@ -331,6 +332,19 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
 
     def open_pools():
         return book.open_by_restaurant()
+
+    def nearby(info: dict | None) -> dict | None:
+        """Slide 3 copy: "Open pool nearby: 2 in, 12 min left"."""
+        if not info:
+            return None
+        left = max(0, (datetime.fromisoformat(info["closes_at"]) - ledger.now()).total_seconds())
+        mins = max(1, math.ceil(left / 60))
+        return {**info, "minutes_left": mins, "text": f"Open pool nearby: {info['members']} in, {mins} min left"}
+
+    @app.get("/pools")
+    def list_open_pools():
+        """Open pools still taking joins, for the Captain screen."""
+        return [nearby(i) for i in open_pools().values()]
 
     # --- Anchor Pools -------------------------------------------------------------------------
 
@@ -384,6 +398,7 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
             "estimate": None if locked else est,
             "coupon": (pool["live"] or {}).get("coupon") if locked else None,
             "fee_ladder": fee,
+            "pickup_point": policy().get("gate_pickup_points", {}).get(pool["gate"]) or pool["gate"],
             "stock_check": {"at_open": bool((pool["live"] or {}).get("stock_checked_at_open")),
                             "sold_out_at_open": (pool["live"] or {}).get("sold_out_at_open", []),
                             "label": "Live from Swiggy"},
@@ -416,6 +431,14 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
         done = ledger_call(book.checkout, code, body.student_id, body.method, order["order_ref"])
         return {**pool_view(done, request), "already_checked_out": done["already_checked_out"],
                 "receipt": "SIMULATED — no order placed"}
+
+    @app.post("/pools/{code}/collect")
+    def collect_bag(code: str, body: ActorIn, request: Request):
+        """The student collected their labelled bag at the gate (simulated pickup; the bag must be at the gate)."""
+        pool = pool_view(ledger_call(book.get, code), request)
+        if not pool["tracking"] or pool["tracking"]["status"] != "AT_GATE":
+            fail(409, "not_at_gate", "the bag isn't at the gate yet")
+        return pool_view(ledger_call(book.collect, code, body.student_id), request)
 
     @app.post("/pools/{code}/simulate-kitchen-cancel")
     def kitchen_cancel(code: str, request: Request):

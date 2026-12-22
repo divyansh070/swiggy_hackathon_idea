@@ -127,3 +127,10 @@ model is available. The cost row (₹68/₹36/₹25/₹20) is exact.
 Both ways of opening a pool now read `get_restaurant_menu` fresh (not from cache) before the pool exists:
 the anchor's dish out of stock → 409 `anchor_out_of_stock`; Captain invitees whose dish is out of stock are
 not invited and are listed in the pool room. Lock still re-verifies with a real cart.
+
+### Slide 3 copy and steps
+Captain screen shows "Open pool nearby: N in, MM min left" + Join pool (from `GET /pools`, and on the Captain
+card when the chosen kitchen has an open pool). Pool room header "Pool locked: N"; the pay button reads
+"Pay from Pocket"; each bag gets a gate card "At Gate 2 · PIN · Bag 2 of 3, labelled" with a Collected button
+(`POST /pools/{code}/collect`, idempotent, enabled when simulated tracking is at the gate; `bag_collections` table).
+"Gate 2" comes from `gate_pickup_points` in config.

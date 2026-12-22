@@ -13,5 +13,6 @@
     "starter_credit": 15, "other_costs": 5.9,
     "_fitted": ["standard_delivery", "other_costs"]
   },
-  "gates": {"Rajendra Bhawan Gate": 0}
+  "gates": {"Rajendra Bhawan Gate": 0},
+  "gate_pickup_points": {"Rajendra Bhawan Gate": "Gate 2"}
 }

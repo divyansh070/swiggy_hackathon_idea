@@ -69,7 +69,9 @@ Everything else (order, payment, address create/delete, tracking of real orders)
 | "Never expires — stays normal Swiggy Money" | **Proposed** |
 | Gate (e.g. Rajendra Bhawan Gate) | A label mapped to a saved Swiggy address *index* in config; address text is never stored |
 | Checkout (Pocket / UPI / COD), receipt | **Simulated**: `SimulatedGateway`; receipt says "SIMULATED — no order placed" |
-| Gate PINs, bag labels, tracking timeline | **Simulated** (timeline shaped like `track_food_order`) |
+| Gate pickup: "At Gate 2", PIN, "Bag 2 of 3, labelled", Collected button | **Simulated**; Collected is enabled once the simulated tracking reaches the gate. "Gate 2" is a config label |
+| Tracking timeline | **Simulated** (shaped like `track_food_order`) |
+| "Open pool nearby: N in, MM min left" on the Captain screen | From our own pool room data |
 | `SwiggyGateway` (real order flow) | Real code, **locked four ways**, tested only against a fake order server |
 | Insights: fees per person by party size, same-dish solo vs pool | **Live from Swiggy** bills (`data/cart_samples.jsonl`) |
 | Pilot KPIs (orders/pool, fill rate, unfilled-cancel, top-ups, ≤ ₹199 share) | Computed from the prototype's **simulated** pools and Pockets |
@@ -109,6 +111,7 @@ The first live call opens a Swiggy OAuth login in the browser (OTP); tokens are 
 4. **Simulate a hostelmate joining** ×2 → "Delivery ₹15 now, free at 3", then "Delivery free". The third join fails: Jay's Pocket is short.
    Pocket tab → Top up Jay ₹200 (UPI · simulated) → back to Pool → simulate the join.
 5. Timer ends (or **Lock pool as Div**): the cart is rebuilt live on Swiggy, coupons tried, real bill, ₹15 starter credit.
-6. **Checkout (simulated)** → Meal Pockets → receipt "SIMULATED — no order placed", bag labels with gate PINs.
-7. Tracking runs to "At Rajendra Bhawan Gate". Optionally **Simulate kitchen cancel** → instant Pocket refunds.
+6. "Pool locked: 4" → **Pay from Pocket** → receipt "SIMULATED — no order placed".
+7. Tracking runs to the gate; each bag card shows "At Gate 2", the PIN and "Bag 2 of 4, labelled" → tap **Collected**.
+   Optionally **Simulate kitchen cancel** → instant Pocket refunds.
 8. **Insights**: fees per person from real bills, same dish solo vs pool, KPIs, contribution per order (alone −₹2, 2 orders +₹16, 3 +₹9, 4 +₹15).

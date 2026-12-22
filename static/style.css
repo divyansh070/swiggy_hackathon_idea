@@ -157,3 +157,6 @@ dialog fieldset label.switch { margin: 8px 0; font-weight: 500; }
 .people li { flex-wrap: wrap; }
 .tabs button { min-height: 44px; }
 body { overflow-x: hidden; }
+.gate { text-align: center; margin-top: 10px; }
+.gate .pin { font-size: 3rem; font-weight: 800; letter-spacing: .1em; font-variant-numeric: tabular-nums; }
+.nearby { margin: 10px 0; }

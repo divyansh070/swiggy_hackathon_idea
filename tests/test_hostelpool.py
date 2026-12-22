@@ -808,3 +808,39 @@ def test_stock_is_checked_when_a_pool_opens(hp):
     assert r.status_code == 404 and r.json()["detail"]["code"] == "dish_not_found"
     ok = c.post("/pools", json={"anchor_id": ids[1], "restaurant_id": "R1", "menu_item_id": "14"}).json()
     assert ok["stock_check"]["at_open"]
+
+
+def test_open_pool_nearby_copy_on_captain(hp):
+    c, *_ = pool_env(hp)
+    ids = create_four(c)
+    code = start_pool(c, ids, caps=(160,))["code"]
+    dish = c.get(f"/pools/{code}/menu", params={"cap": 160}).json()[0]["menu_item_id"]
+    assert c.post(f"/pools/{code}/join", json={"student_id": ids[1], "menu_item_id": dish}).status_code == 200
+    hp[2].t += timedelta(minutes=3, seconds=10)
+    near = c.get("/pools").json()
+    assert near[0]["code"] == code and near[0]["text"] == "Open pool nearby: 2 in, 12 min left"
+    p = c.post("/captain", json={"members": [{"id": ids[2], "cap": 160}], "text": "veg thali"}).json()
+    assert p["join_pool"]["text"] == "Open pool nearby: 2 in, 12 min left"
+
+
+def test_gate_pickup_collected_marks_the_bag(hp):
+    c, fake, clock, ledger = pool_env(hp, speed=10)
+    ids = create_four(c)
+    code = locked_pool(c, ids)["code"]
+    out = c.post(f"/pools/{code}/checkout", json={"student_id": ids[0], "confirm": True}).json()
+    assert out["pickup_point"] == "Gate 2" and out["order"]["bags"][1]["text"] == "Bag 2 of 3, labelled"
+    r = c.post(f"/pools/{code}/collect", json={"student_id": ids[1]})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "not_at_gate"
+    clock.t += timedelta(minutes=3)
+    bags = c.post(f"/pools/{code}/collect", json={"student_id": ids[1]}).json()["order"]["bags"]
+    assert [bool(b["collected_at"]) for b in bags] == [False, True, False]
+    again = c.post(f"/pools/{code}/collect", json={"student_id": ids[1]}).json()["order"]["bags"]
+    assert again[1]["collected_at"] == bags[1]["collected_at"]
+    assert c.post(f"/pools/{code}/collect", json={"student_id": ids[3]}).status_code == 400  # Jay isn't in it
+
+
+def test_ui_copy_matches_slide_3(hp):
+    c = hp[0]
+    js = c.get("/static/app.js").text
+    for copy in ("Pool locked: ", "Pay from Pocket", '"Collected"', "Join pool", "At ${p.pickup_point}"):
+        assert copy in js
