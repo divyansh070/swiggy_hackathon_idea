@@ -15,5 +15,6 @@
   },
   "gates": {"Rajendra Bhawan Gate": 0},
   "gate_pickup_points": {"Rajendra Bhawan Gate": "Gate 2"},
-  "demo": {"join_price_range": [130, 150]}
+  "demo": {"join_price_range": [130, 150]},
+  "promised_delivery_minutes": 30
 }

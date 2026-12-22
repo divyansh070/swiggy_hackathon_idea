@@ -145,3 +145,12 @@ duplicate one.
 Dishes can't be seeded (they come live from Swiggy), so DEMO_MODE joins now pick a different in-stock dish from
 the anchor's kitchen in ₹130–150 (`demo.join_price_range`), veg if the pool is veg: a 3-dish pool like the deck's
 rajma bowl / paneer roll / veg thali. Tested with a fake kitchen.
+
+### Late-deliveries guardrail
+Insights shows "Late deliveries" against the deck's "< 5%" guardrail, labelled simulated: of the checked-out
+pools whose simulated tracking has reached the gate, the share that arrived after `promised_delivery_minutes`
+(30). The simulator arrives at 25 min, so it reads 0% by construction; real data would come from
+`track_food_order` on real orders, which this prototype never places.
+
+Tests: **138 passed**. No live Swiggy calls were made for this alignment (waiting on the user to confirm
+the cart is empty).

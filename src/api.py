@@ -330,6 +330,20 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
             "order_placed": False,
         }
 
+    def track(pool: dict, now):
+        o = pool["order"]
+        return tracking(o["order_ref"], pool["gate"], datetime.fromisoformat(o["ts"]), now, demo_speed,
+                        policy()["promised_delivery_minutes"])
+
+    def late_deliveries():
+        """Guardrail KPI from SIMULATED tracking: of the orders that reached the gate, how many after the promise."""
+        now = ledger.now()
+        done = [t for t in (track(ledger_call(book.get, p["code"]), now) for p in book.rows()
+                            if p["status"] == "CHECKED_OUT") if t["status"] == "AT_GATE"]
+        late = sum(t["late"] for t in done)
+        return {"value": round(late / len(done), 4) if done else None, "target": "< 5%", "orders": len(done),
+                "source": f"Simulated tracking: gate arrival vs a promised {policy()['promised_delivery_minutes']} min"}
+
     def open_pools():
         return book.open_by_restaurant()
 
@@ -412,8 +426,7 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
             "lock_due": pool["status"] == "OPEN" and left == 0,  # timer ended full: anchor locks now
             "share": {"url": link, "text": text, "whatsapp": "https://wa.me/?text=" + quote(text)},
             "demo_mode": demo_mode, "demo_speed": demo_speed,
-            "tracking": tracking(pool["order"]["order_ref"], pool["gate"], datetime.fromisoformat(pool["order"]["ts"]),
-                                 now, demo_speed) if pool["order"] and pool["status"] == "CHECKED_OUT" else None,
+            "tracking": track(pool, now) if pool["order"] and pool["status"] == "CHECKED_OUT" else None,
             "order_placed": False,
         }
 
@@ -652,8 +665,8 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
         seen += [json.loads(p["live"]).get("coupon") for p in book.rows() if p["live"]]
         coupons = [c for c in seen if c]
         return {
-            "kpis": metrics.pool_kpis(book.rows(), book.member_rows(), ledger.rows("pocket_topups"),
-                                      len(ledger.rows("students"))),
+            "kpis": {**metrics.pool_kpis(book.rows(), book.member_rows(), ledger.rows("pocket_topups"),
+                                         len(ledger.rows("students"))), "late_deliveries": late_deliveries()},
             "real_bills": metrics.real_bill_fees(samples),
             "worked_example": metrics.worked_example(samples),
             "coupons": {"live_carts_checked": len(seen), "applied": len(coupons),

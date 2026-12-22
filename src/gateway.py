@@ -101,8 +101,10 @@ class SwiggyGateway:
         return result
 
 
-def tracking(order_ref: str, gate: str, placed_at: datetime, now: datetime, speed: float = 1.0) -> dict:
-    """A SIMULATED tracking timeline, shaped like track_food_order's (status + ETA + steps)."""
+def tracking(order_ref: str, gate: str, placed_at: datetime, now: datetime, speed: float = 1.0,
+             promised_minutes: float = 30) -> dict:
+    """A SIMULATED tracking timeline, shaped like track_food_order's (status + ETA + steps). `late`: the
+    simulated gate arrival is after the promised time (for the late-deliveries guardrail)."""
     steps, current = [], None
     for code, label, minutes in TRACK_STEPS:
         at = placed_at + timedelta(minutes=minutes / speed)
@@ -112,4 +114,7 @@ def tracking(order_ref: str, gate: str, placed_at: datetime, now: datetime, spee
         if done:
             current = code
     eta = max(0, round((placed_at + timedelta(minutes=TRACK_STEPS[-1][2] / speed) - now).total_seconds() / 60, 1))
-    return {"orderId": order_ref, "status": current, "etaMinutes": eta, "steps": steps, "simulated": True}
+    at_gate = placed_at + timedelta(minutes=TRACK_STEPS[-1][2] / speed)
+    promised = placed_at + timedelta(minutes=promised_minutes / speed)
+    return {"orderId": order_ref, "status": current, "etaMinutes": eta, "steps": steps, "simulated": True,
+            "promisedBy": promised.isoformat(timespec="seconds"), "late": at_gate > promised}

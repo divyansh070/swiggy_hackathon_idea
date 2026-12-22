@@ -884,3 +884,20 @@ def test_seeded_demo_pool_mixes_dishes_from_one_kitchen(hp, tmp_path):
     assert jay.status_code == 409 and jay.json()["detail"]["code"] == "pocket_short"
     locked = c.post(f"/pools/{code}/lock", json={"student_id": ids["Div"]}).json()
     assert locked["status"] == "LOCKED" and len(locked["members"]) == 3
+
+
+def test_late_deliveries_guardrail_from_simulated_tracking(hp):
+    from src.gateway import tracking
+    t0 = T0
+    assert not tracking("X", "G", t0, t0 + timedelta(hours=1), 1, 30)["late"]
+    assert tracking("X", "G", t0, t0 + timedelta(hours=1), 1, 20)["late"]  # gate at 25 min, promised 20
+    c, fake, clock, ledger = pool_env(hp, speed=10)
+    ids = create_four(c)
+    assert c.get("/insights").json()["kpis"]["late_deliveries"]["value"] is None
+    code = locked_pool(c, ids)["code"]
+    c.post(f"/pools/{code}/checkout", json={"student_id": ids[0], "confirm": True})
+    k = c.get("/insights").json()["kpis"]["late_deliveries"]
+    assert k["orders"] == 0  # not at the gate yet
+    clock.t += timedelta(minutes=3)
+    k = c.get("/insights").json()["kpis"]["late_deliveries"]
+    assert k == {**k, "value": 0.0, "orders": 1, "target": "< 5%"} and k["source"].startswith("Simulated")

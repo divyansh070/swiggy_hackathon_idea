@@ -75,6 +75,7 @@ Everything else (order, payment, address create/delete, tracking of real orders)
 | `SwiggyGateway` (real order flow) | Real code, **locked four ways**, tested only against a fake order server |
 | Insights: fees per person by party size, same-dish solo vs pool | **Live from Swiggy** bills (`data/cart_samples.jsonl`) |
 | Pilot KPIs (orders/pool, fill rate, unfilled-cancel, top-ups, ≤ ₹199 share) | Computed from the prototype's **simulated** pools and Pockets |
+| Guardrail: late deliveries < 5% | **Simulated**: gate arrival on the simulated timeline vs a promised 30 min (config); reads 0% unless the timeline or promise changes |
 | Unit economics: delivery cost per order (₹68 / ₹36 / ₹25 / ₹20) and Swiggy's contribution per order | **Example model** from the final deck (₹140 meal, 23% commission, ₹68 trip + ₹4 per extra order), editable; two inputs are fitted to the deck table (see BUILD_LOG) |
 | Proposed policy numbers (`config/hostelpool.json`) | **Proposed**, not Swiggy charges |
 | Placing orders, payments | **Never**: blocked in `.claude/settings.json` and by the app's tool allowlist |
@@ -94,7 +95,7 @@ Everything else (order, payment, address create/delete, tracking of real orders)
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/pytest -q                                    # 131 tests, no network
+.venv/bin/pytest -q                                    # 138 tests, no network
 .venv/bin/python -m src.seed_demo                      # Div ₹600, Arpit ₹600, Dhruv ₹400, Jay ₹120 at Rajendra Bhawan Gate
 DEMO_MODE=1 DEMO_SPEED=10 .venv/bin/uvicorn src.api:create_app --factory --workers 1   # http://localhost:8000
 .venv/bin/python -m src.accuracy --runs 5              # LIVE accuracy matrix (≤15 plans; cart must be empty)
