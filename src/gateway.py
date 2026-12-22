@@ -15,12 +15,20 @@ are UNVERIFIED assumptions. Rules: explicit user confirmation, never a blind ret
 retry, one idempotency key per pool.
 """
 import os
+import random
 import secrets
 from datetime import datetime, timedelta
 
 ORDER_TOOLS = frozenset({"get_payment_options", "place_food_order", "check_payment_status", "confirm_order"})
 TRACK_STEPS = [("PLACED", "Placed", 0), ("PREPARING", "Preparing", 2), ("PICKED_UP", "Picked up", 15),
-               ("AT_GATE", "At {gate}", 25)]  # minutes after checkout, divided by DEMO_SPEED
+               ("AT_GATE", "At {gate}", 25)]  # typical minutes after checkout; scaled to the drawn arrival
+
+
+def arrival_minutes(order_ref: str, spread: dict) -> float:
+    """SIMULATED gate arrival for one order: a triangular draw (deliveries run long more often than short),
+    seeded by the order ref so an order always keeps the same arrival."""
+    rng = random.Random(f"{spread['seed']}:{order_ref}")
+    return round(rng.triangular(spread["min_minutes"], spread["max_minutes"], spread["mode_minutes"]), 1)
 
 
 class OrderingDisabled(PermissionError):
@@ -102,19 +110,23 @@ class SwiggyGateway:
 
 
 def tracking(order_ref: str, gate: str, placed_at: datetime, now: datetime, speed: float = 1.0,
-             promised_minutes: float = 30) -> dict:
-    """A SIMULATED tracking timeline, shaped like track_food_order's (status + ETA + steps). `late`: the
-    simulated gate arrival is after the promised time (for the late-deliveries guardrail)."""
+             promised_minutes: float = 30, spread: dict | None = None) -> dict:
+    """A SIMULATED tracking timeline, shaped like track_food_order's (status + ETA + steps). The gate arrival is
+    drawn per order from `spread` (fixed 25 min without one); steps scale with it. `late`: arrival after the
+    promised time (for the late-deliveries guardrail). Times are divided by DEMO_SPEED."""
+    arrive = arrival_minutes(order_ref, spread) if spread else TRACK_STEPS[-1][2]
+    scale = arrive / TRACK_STEPS[-1][2]
     steps, current = [], None
     for code, label, minutes in TRACK_STEPS:
-        at = placed_at + timedelta(minutes=minutes / speed)
+        at = placed_at + timedelta(minutes=minutes * scale / speed)
         done = now >= at
         steps.append({"status": code, "label": label.format(gate=gate or "your gate"),
                       "at": at.isoformat(timespec="seconds"), "done": done})
         if done:
             current = code
-    eta = max(0, round((placed_at + timedelta(minutes=TRACK_STEPS[-1][2] / speed) - now).total_seconds() / 60, 1))
-    at_gate = placed_at + timedelta(minutes=TRACK_STEPS[-1][2] / speed)
+    at_gate = placed_at + timedelta(minutes=arrive / speed)
     promised = placed_at + timedelta(minutes=promised_minutes / speed)
+    eta = max(0, round((at_gate - now).total_seconds() / 60, 1))
     return {"orderId": order_ref, "status": current, "etaMinutes": eta, "steps": steps, "simulated": True,
-            "promisedBy": promised.isoformat(timespec="seconds"), "late": at_gate > promised}
+            "arrivalMinutes": arrive, "promisedMinutes": promised_minutes,
+            "promisedBy": promised.isoformat(timespec="seconds"), "late": arrive > promised_minutes}

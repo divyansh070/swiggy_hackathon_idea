@@ -156,3 +156,14 @@ pools whose simulated tracking has reached the gate, the share that arrived afte
 
 Tests: **138 passed**. Screens checked at 360–600px in headless Chrome against a fake market. No live Swiggy calls were made for this alignment (waiting on the user to confirm
 the cart is empty).
+
+### Simulated deliveries (replaces the constant 25-min arrival)
+Each simulated order's gate arrival is drawn from a triangular 18–40 min distribution, most often 25 min,
+seeded by `simulated_delivery.seed` + the order ref, so an order keeps its arrival across reloads. Tracking
+steps scale with it, and Collected unlocks at the drawn arrival. The late-deliveries KPI is labelled
+"Simulated deliveries" and shows how many orders it counts.
+With these settings ≈30% of orders arrive after the promised 30 min (P = 10²/(22×15) = 0.30), far above
+the deck's < 5% guardrail. The parameters were not tuned toward the target; change `simulated_delivery`
+or `promised_delivery_minutes` in config to model a different fleet.
+The other Insights KPIs are computed from what happens in the app (pools, joins, top-ups, dish prices), so
+none was constant by construction; they are unchanged.

@@ -575,7 +575,7 @@ def test_tracking_timeline_is_simulated_and_advances(hp):
     c.post(f"/pools/{code}/checkout", json={"student_id": ids[0], "confirm": True})
     t = c.get(f"/pools/{code}").json()["tracking"]
     assert t["simulated"] and t["status"] == "PLACED" and t["steps"][-1]["label"] == f"At {GATE}"
-    clock.t += timedelta(minutes=2.6)  # 26 demo-minutes at DEMO_SPEED=10
+    clock.t += timedelta(minutes=4.1)  # 41 demo-minutes at DEMO_SPEED=10: past the slowest simulated arrival
     t = c.get(f"/pools/{code}").json()["tracking"]
     assert t["status"] == "AT_GATE" and t["etaMinutes"] == 0 and all(s["done"] for s in t["steps"])
 
@@ -834,7 +834,7 @@ def test_gate_pickup_collected_marks_the_bag(hp):
     assert out["pickup_point"] == "Gate 2" and out["order"]["bags"][1]["text"] == "Bag 2 of 3, labelled"
     r = c.post(f"/pools/{code}/collect", json={"student_id": ids[1]})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "not_at_gate"
-    clock.t += timedelta(minutes=3)
+    clock.t += timedelta(minutes=4.1)
     bags = c.post(f"/pools/{code}/collect", json={"student_id": ids[1]}).json()["order"]["bags"]
     assert [bool(b["collected_at"]) for b in bags] == [False, True, False]
     again = c.post(f"/pools/{code}/collect", json={"student_id": ids[1]}).json()["order"]["bags"]
@@ -889,18 +889,27 @@ def test_seeded_demo_pool_mixes_dishes_from_one_kitchen(hp, tmp_path):
     assert locked["status"] == "LOCKED" and len(locked["members"]) == 3
 
 
-def test_late_deliveries_guardrail_from_simulated_tracking(hp):
-    from src.gateway import tracking
-    t0 = T0
-    assert not tracking("X", "G", t0, t0 + timedelta(hours=1), 1, 30)["late"]
-    assert tracking("X", "G", t0, t0 + timedelta(hours=1), 1, 20)["late"]  # gate at 25 min, promised 20
+def test_late_deliveries_guardrail_from_simulated_deliveries(hp):
+    from src.gateway import arrival_minutes, tracking
+    spread = load_policy()["simulated_delivery"]
+    draws = [arrival_minutes(f"SIM-{i}", spread) for i in range(4000)]
+    assert min(draws) >= 18 and max(draws) <= 40 and len(set(draws)) > 100       # a spread, not a constant
+    assert arrival_minutes("SIM-1", spread) == arrival_minutes("SIM-1", spread)   # seeded per order
+    late = sum(d > 30 for d in draws) / len(draws)
+    assert abs(late - 0.303) < 0.03  # triangular(18, 40, 25): P(> 30) = 10² / (22 × 15) ≈ 30%
+    t = tracking("SIM-1", "G", T0, T0 + timedelta(hours=1), 1, 30, spread)
+    assert t["arrivalMinutes"] == arrival_minutes("SIM-1", spread) and t["late"] == (t["arrivalMinutes"] > 30)
+    assert [s["at"] for s in t["steps"]] == sorted(s["at"] for s in t["steps"])
     c, fake, clock, ledger = pool_env(hp, speed=10)
-    ids = create_four(c)
+    ids = create_four(c, balances=(900, 900, 900, 900))
     assert c.get("/insights").json()["kpis"]["late_deliveries"]["value"] is None
-    code = locked_pool(c, ids)["code"]
-    c.post(f"/pools/{code}/checkout", json={"student_id": ids[0], "confirm": True})
+    refs = []
+    for _ in range(4):
+        code = locked_pool(c, ids)["code"]
+        refs.append(c.post(f"/pools/{code}/checkout", json={"student_id": ids[0], "confirm": True}).json()["order"]["order_ref"])
+    clock.t += timedelta(minutes=4.1)
     k = c.get("/insights").json()["kpis"]["late_deliveries"]
-    assert k["orders"] == 0  # not at the gate yet
-    clock.t += timedelta(minutes=3)
-    k = c.get("/insights").json()["kpis"]["late_deliveries"]
-    assert k == {**k, "value": 0.0, "orders": 1, "target": "< 5%"} and k["source"].startswith("Simulated")
+    expect = sum(arrival_minutes(r, spread) > 30 for r in refs) / 4
+    assert k["orders"] == 4 and k["value"] == expect and k["label"] == "Simulated deliveries"
+    assert k["target"] == "< 5%" and "seeded draw of 18–40 min" in k["source"]
+

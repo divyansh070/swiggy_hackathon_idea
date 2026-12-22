@@ -16,5 +16,6 @@
   "gates": {"Rajendra Bhawan Gate": 0},
   "gate_pickup_points": {"Rajendra Bhawan Gate": "Gate 2"},
   "demo": {"join_price_range": [130, 150]},
-  "promised_delivery_minutes": 30
+  "promised_delivery_minutes": 30,
+  "simulated_delivery": {"min_minutes": 18, "mode_minutes": 25, "max_minutes": 40, "seed": "hostelpool-demo"}
 }

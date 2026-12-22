@@ -332,8 +332,9 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
 
     def track(pool: dict, now):
         o = pool["order"]
+        pol = policy()
         return tracking(o["order_ref"], pool["gate"], datetime.fromisoformat(o["ts"]), now, demo_speed,
-                        policy()["promised_delivery_minutes"])
+                        pol["promised_delivery_minutes"], pol["simulated_delivery"])
 
     def late_deliveries():
         """Guardrail KPI from SIMULATED tracking: of the orders that reached the gate, how many after the promise."""
@@ -341,8 +342,12 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
         done = [t for t in (track(ledger_call(book.get, p["code"]), now) for p in book.rows()
                             if p["status"] == "CHECKED_OUT") if t["status"] == "AT_GATE"]
         late = sum(t["late"] for t in done)
+        sd = policy()["simulated_delivery"]
         return {"value": round(late / len(done), 4) if done else None, "target": "< 5%", "orders": len(done),
-                "source": f"Simulated tracking: gate arrival vs a promised {policy()['promised_delivery_minutes']} min"}
+                "label": "Simulated deliveries",
+                "source": "Simulated deliveries: each order's gate arrival is a seeded draw of "
+                          f"{sd['min_minutes']}–{sd['max_minutes']} min (most often {sd['mode_minutes']}), "
+                          f"late if after the promised {policy()['promised_delivery_minutes']} min"}
 
     def open_pools():
         return book.open_by_restaurant()

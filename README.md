@@ -70,12 +70,12 @@ Everything else (order, payment, address create/delete, tracking of real orders)
 | Gate (e.g. Rajendra Bhawan Gate) | A label mapped to a saved Swiggy address *index* in config; address text is never stored |
 | Checkout: Swiggy Money (Pocket) by default, or UPI / COD; receipt | **Simulated**: `SimulatedGateway`; no Swiggy Money is touched; receipt says "SIMULATED — no order placed" |
 | Gate pickup: "At Gate 2", PIN, "Bag 2 of 3, labelled", Collected button | **Simulated**; Collected is enabled once the simulated tracking reaches the gate. "Gate 2" is a config label |
-| Tracking timeline | **Simulated** (shaped like `track_food_order`) |
+| Tracking timeline | **Simulated** (shaped like `track_food_order`); steps scale with each order's drawn arrival |
 | "Open pool nearby: N in, MM min left" on the Captain screen | From our own pool room data |
 | `SwiggyGateway` (real order flow) | Real code, **locked four ways**, tested only against a fake order server |
 | Insights: fees per person by party size, same-dish solo vs pool | **Live from Swiggy** bills (`data/cart_samples.jsonl`) |
 | Pilot KPIs (orders/pool, fill rate, unfilled-cancel, top-ups, ≤ ₹199 share) | Computed from the prototype's **simulated** pools and Pockets |
-| Guardrail: late deliveries < 5% | **Simulated**: gate arrival on the simulated timeline vs a promised 30 min (config); reads 0% unless the timeline or promise changes |
+| Guardrail: late deliveries < 5% | **Simulated deliveries**: each order's gate arrival is a seeded draw of 18–40 min (most often 25), late if after the promised 30 min (`simulated_delivery` in config). Expect ≈30% late with these settings |
 | Unit economics: delivery cost per order (₹68 / ₹36 / ₹25 / ₹20) and Swiggy's contribution per order | **Example model** from the final deck (₹140 meal, 23% commission, ₹68 trip + ₹4 per extra order), editable; two inputs are fitted to the deck table (see BUILD_LOG) |
 | Proposed policy numbers (`config/hostelpool.json`) | **Proposed**, not Swiggy charges |
 | Placing orders, payments | **Never**: blocked in `.claude/settings.json` and by the app's tool allowlist |
