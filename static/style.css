@@ -113,3 +113,17 @@ svg.bars .axis { stroke: var(--line); }
                display: grid; place-items: center; gap: 2px; cursor: pointer; }
 .tabs .icon { width: 24px; height: 24px; }
 .tabs button[aria-current="page"] { color: var(--accent); font-weight: 700; }
+
+.tag { display: inline-block; font-size: .72rem; font-weight: 800; letter-spacing: .3px; padding: 2px 8px;
+       border-radius: 999px; vertical-align: 1px; margin: 0 2px; }
+.tag.proposed { background: #fff4d6; color: #7a5200; }
+.tag.live { background: #e3f7e8; color: #1e6b31; }
+.tag.sim { background: #eceaf6; color: #3b3561; }
+dialog { border: 0; border-radius: var(--radius); padding: 18px; width: min(92vw, 420px); }
+dialog::backdrop { background: rgb(0 0 0 / .4); }
+dialog h3 { margin: 0 0 6px; }
+dialog .row { justify-content: flex-end; margin-top: 12px; }
+.meta { color: var(--muted); font-size: .88rem; }
+.meals { font-weight: 700; color: var(--good); }
+select { width: 100%; font: inherit; padding: 12px; border: 1px solid var(--line); border-radius: 10px;
+         background: var(--card); min-height: 44px; }

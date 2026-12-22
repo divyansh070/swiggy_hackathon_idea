@@ -48,9 +48,9 @@ def real_bill_fees(samples: list) -> dict:
 
 def compute(ledger: Ledger, model: dict, samples: list = ()) -> dict:
     students = {s["id"]: s["name"] for s in ledger.rows("students")}
-    top_ups = ledger.rows("top_ups")
-    splits = ledger.rows("splits")
-    envelopes = ledger.rows("envelopes")
+    top_ups = ledger.rows("pocket_topups")
+    splits = ledger.rows("pocket_debits")
+    envelopes = ledger.rows("pockets")
     plans = {p["id"]: p for p in ledger.rows("plans")}
     orders = ledger.rows("orders")
 

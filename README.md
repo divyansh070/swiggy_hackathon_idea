@@ -16,7 +16,12 @@ Accuracy: [docs/accuracy_report.md](docs/accuracy_report.md)
 | Price re-check before debiting (`409 price_changed`) | **Live from Swiggy**: the cart is rebuilt and the bill compared |
 | GST / platform / packaging split of "taxes & charges" | Our estimate (fee model C, fitted on real bills) |
 | Accuracy matrix (items, totals, rounding, split, fee model, flushed) | **Live** runs, see docs/accuracy_report.md |
-| Balances, top-ups, orders, receipts | **Simulated**: our own ledger, no money anywhere |
+| Meal Pocket: weekly amount, balance, gate | **Simulated** ledger (`pockets`, `pocket_topups`, `pocket_debits`, `pocket_credits`, paise integers) |
+| "₹600 left ≈ 4 meals" | Typical meal = **median real to_pay per person** from live Swiggy bills (`data/cart_samples.jsonl`); config fallback |
+| Top-up sheet | **UPI · simulated**: no UPI app opens, no money moves |
+| "Never expires — stays normal Swiggy Money" | **Proposed** |
+| Gate (e.g. Rajendra Bhawan Gate) | A label mapped to a saved Swiggy address *index* in config; address text is never stored |
+| Orders, receipts | **Simulated**: our own ledger, no money anywhere |
 | Proposed policy numbers (`config/hostelpool.json`) | **Proposed**, not Swiggy charges |
 | Placing orders, payments | **Never**: blocked in `.claude/settings.json` and by the app's tool allowlist |
 

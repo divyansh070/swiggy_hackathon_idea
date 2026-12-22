@@ -226,7 +226,7 @@ def test_web_app_is_served(env):
     html = r.text
     assert "<title>HostelPool</title>" in html
     assert "Built on Swiggy MCP · prototype: no real orders or payments" in html
-    for tab in ("Wallet", "Group meal", "Insights"):
+    for tab in ("Pocket", "Group meal", "Insights"):
         assert tab in html
     for asset, kind in (("/static/app.js", "javascript"), ("/static/style.css", "text/css")):
         r = c.get(asset)
@@ -242,7 +242,7 @@ def test_student_by_name_and_unique_names(env):
     c, *_ = env
     a = student(c, "Asha", 120)
     r = c.get("/students/by-name", params={"name": "  asha "})
-    assert r.status_code == 200 and r.json() == {"id": a, "name": "Asha", "balance": 120.0, "weekly_budget": 0.0}
+    assert r.status_code == 200 and r.json() == {"id": a, "name": "Asha", "balance": 120.0, "weekly_amount": 0.0, "gate": None}
     r = c.get("/students/by-name", params={"name": "nobody"})
     assert r.status_code == 404 and r.json()["detail"]["code"] == "not_found"
     r = c.post("/students", json={"name": "ASHA "})
@@ -340,7 +340,7 @@ def test_seed_demo_wipes_and_seeds(tmp_path):
     assert [(b["name"], b["balance"]) for b in led.balances()] == \
         [("Div", 300.0), ("Arpit", 200.0), ("Dhruv", 200.0), ("Jay", 150.0)]
     assert led.rows("plans") == [] and led.orders() == []
-    assert [t["amount"] for t in led.rows("top_ups")] == [30000, 20000, 20000, 15000]  # paise
+    assert [t["amount"] for t in led.rows("pocket_topups")] == [30000, 20000, 20000, 15000]  # paise
     assert "total  ₹850" in "\n".join(lines)
 
 

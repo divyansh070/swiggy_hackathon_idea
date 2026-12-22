@@ -1,8 +1,9 @@
-"""Meal Credit ledger: budget envelopes, simulated top-ups, plans and SIMULATED orders.
+"""HostelPool ledger: Meal Pockets, simulated top-ups, credits, plans and SIMULATED orders.
 
-SQLite at data/meal_credit.db (gitignored). Swiggy holds no money for us: a balance is a
-budget envelope, a top-up is simulated, and an order is never placed. Amounts are stored as
-integer paise; the API speaks rupees.
+SQLite at data/hostelpool.db (gitignored). Swiggy holds no money for us: a Pocket is a budget
+envelope, a top-up is simulated, and an order is never placed. Every balance change is a row in
+pocket_topups, pocket_debits or pocket_credits. Amounts are integer paise; the API speaks rupees.
+A gate is a label we store (mapped to a saved Swiggy address index in config): never address text.
 """
 import json
 import sqlite3
@@ -12,7 +13,7 @@ from pathlib import Path
 
 from .budget_engine import split
 
-DB_PATH = Path(__file__).resolve().parent.parent / "data" / "meal_credit.db"
+DB_PATH = Path(__file__).resolve().parent.parent / "data" / "hostelpool.db"
 MAX_TOP_UP = 10_000  # ₹ per top-up; simulated money, the cap just stops typos
 PLAN_TTL = timedelta(minutes=15)  # a Swiggy price is only trusted this long
 
@@ -22,15 +23,25 @@ CREATE TABLE IF NOT EXISTS students (
     name TEXT NOT NULL CHECK (length(trim(name)) > 0)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS students_name_unique ON students (lower(trim(name)));
-CREATE TABLE IF NOT EXISTS envelopes (
+CREATE TABLE IF NOT EXISTS pockets (
     student_id    INTEGER PRIMARY KEY REFERENCES students(id),
     balance       INTEGER NOT NULL DEFAULT 0 CHECK (balance >= 0),        -- paise
-    weekly_budget INTEGER NOT NULL DEFAULT 0 CHECK (weekly_budget >= 0)   -- paise
+    weekly_amount INTEGER NOT NULL DEFAULT 0 CHECK (weekly_amount >= 0),  -- paise
+    gate          TEXT                                                    -- label, e.g. "Rajendra Bhawan Gate"
 );
-CREATE TABLE IF NOT EXISTS top_ups (
+CREATE TABLE IF NOT EXISTS pocket_topups (
     id         INTEGER PRIMARY KEY,
     student_id INTEGER NOT NULL REFERENCES students(id),
     amount     INTEGER NOT NULL CHECK (amount > 0),                      -- paise
+    method     TEXT NOT NULL DEFAULT 'upi_simulated',
+    ts         TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pocket_credits (
+    id         INTEGER PRIMARY KEY,
+    student_id INTEGER NOT NULL REFERENCES students(id),
+    amount     INTEGER NOT NULL CHECK (amount > 0),                      -- paise
+    kind       TEXT NOT NULL CHECK (kind IN ('starter', 'refund')),
+    pool_id    INTEGER,
     ts         TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS plans (
@@ -46,13 +57,19 @@ CREATE TABLE IF NOT EXISTS orders (
     status  TEXT NOT NULL DEFAULT 'SIMULATED' CHECK (status = 'SIMULATED'),
     ts      TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS splits (
-    order_id   INTEGER NOT NULL REFERENCES orders(id),
+CREATE TABLE IF NOT EXISTS pocket_debits (
+    id         INTEGER PRIMARY KEY,
     student_id INTEGER NOT NULL REFERENCES students(id),
     amount     INTEGER NOT NULL CHECK (amount >= 0),                     -- paise
-    PRIMARY KEY (order_id, student_id)
+    order_id   INTEGER REFERENCES orders(id),                            -- legacy group-meal confirm
+    pool_id    INTEGER,                                                  -- pool checkout
+    ts         TEXT NOT NULL,
+    UNIQUE (order_id, student_id)
 );
 """
+
+
+TABLES = ("students", "pockets", "pocket_topups", "pocket_debits", "pocket_credits", "plans", "orders")
 
 
 class LedgerError(ValueError):
@@ -124,30 +141,61 @@ class Ledger:
 
     # --- students & money -----------------------------------------------------------------
 
-    def add_student(self, name: str, weekly_budget: float = 0) -> dict:
+    def add_student(self, name: str, weekly_amount: float = 0, gate: str | None = None) -> dict:
         if not name or not name.strip():
             raise LedgerError("name must not be empty")
-        if weekly_budget < 0:
-            raise LedgerError("weekly_budget must be >= 0")
+        if weekly_amount < 0:
+            raise LedgerError("weekly_amount must be >= 0")
         with self._tx(write_lock=True) as db:
             if db.execute("SELECT 1 FROM students WHERE lower(trim(name)) = lower(?)", (name.strip(),)).fetchone():
                 raise DuplicateName(f"a student called {name.strip()!r} already exists")
             sid = db.execute("INSERT INTO students (name) VALUES (?)", (name.strip(),)).lastrowid
-            db.execute("INSERT INTO envelopes (student_id, weekly_budget) VALUES (?, ?)",
-                       (sid, to_paise(weekly_budget)))
-        return {"id": sid, "name": name.strip(), "balance": 0.0, "weekly_budget": float(weekly_budget)}
+            db.execute("INSERT INTO pockets (student_id, weekly_amount, gate) VALUES (?, ?, ?)",
+                       (sid, to_paise(weekly_amount), gate))
+        return self.balance(sid)
+
+    def set_pocket(self, student_id: int, weekly_amount: float | None = None, gate: str | None = None) -> dict:
+        if weekly_amount is not None and not 0 <= weekly_amount <= MAX_TOP_UP:
+            raise LedgerError(f"weekly_amount must be 0..{MAX_TOP_UP}")
+        with self._tx(write_lock=True) as db:
+            self._require_students(db, [student_id])
+            if weekly_amount is not None:
+                db.execute("UPDATE pockets SET weekly_amount = ? WHERE student_id = ?",
+                           (to_paise(weekly_amount), student_id))
+            if gate is not None:
+                db.execute("UPDATE pockets SET gate = ? WHERE student_id = ?", (gate, student_id))
+        return self.balance(student_id)
 
     def top_up(self, student_id: int, amount: float) -> dict:
-        """Simulated top-up: no payment is taken anywhere."""
+        """Simulated UPI top-up: no payment is taken anywhere."""
         if not 0 < amount <= MAX_TOP_UP:
             raise LedgerError(f"amount must be > 0 and <= {MAX_TOP_UP}")
         paise = to_paise(amount)
         with self._tx(write_lock=True) as db:
             self._require_students(db, [student_id])
-            db.execute("INSERT INTO top_ups (student_id, amount, ts) VALUES (?, ?, ?)",
+            db.execute("INSERT INTO pocket_topups (student_id, amount, ts) VALUES (?, ?, ?)",
                        (student_id, paise, self._ts()))
-            db.execute("UPDATE envelopes SET balance = balance + ? WHERE student_id = ?", (paise, student_id))
+            db.execute("UPDATE pockets SET balance = balance + ? WHERE student_id = ?", (paise, student_id))
         return self.balance(student_id)
+
+    def credit(self, student_id: int, amount: float, kind: str, pool_id: int | None = None) -> dict:
+        """Starter credit or refund back into a Pocket."""
+        with self._tx(write_lock=True) as db:
+            self._credit(db, student_id, to_paise(amount), kind, pool_id)
+        return self.balance(student_id)
+
+    def _credit(self, db, student_id, paise, kind, pool_id=None):
+        if paise <= 0:
+            raise LedgerError("credit must be > 0")
+        db.execute("INSERT INTO pocket_credits (student_id, amount, kind, pool_id, ts) VALUES (?, ?, ?, ?, ?)",
+                   (student_id, paise, kind, pool_id, self._ts()))
+        db.execute("UPDATE pockets SET balance = balance + ? WHERE student_id = ?", (paise, student_id))
+
+    def _debit(self, db, student_id, paise, order_id=None, pool_id=None):
+        """Caller has checked the balance; the CHECK (balance >= 0) is the backstop."""
+        db.execute("INSERT INTO pocket_debits (student_id, amount, order_id, pool_id, ts) VALUES (?, ?, ?, ?, ?)",
+                   (student_id, paise, order_id, pool_id, self._ts()))
+        db.execute("UPDATE pockets SET balance = balance - ? WHERE student_id = ?", (paise, student_id))
 
     def student_by_name(self, name: str) -> dict:
         """Case-insensitive exact match (names are unique that way)."""
@@ -161,10 +209,10 @@ class Ledger:
 
     def balances(self) -> list:
         with self._tx() as db:
-            rows = db.execute("""SELECT s.id, s.name, e.balance, e.weekly_budget
-                                 FROM students s JOIN envelopes e ON e.student_id = s.id ORDER BY s.id""")
+            rows = db.execute("""SELECT s.id, s.name, p.balance, p.weekly_amount, p.gate
+                                 FROM students s JOIN pockets p ON p.student_id = s.id ORDER BY s.id""")
             return [{"id": r["id"], "name": r["name"], "balance": to_rupees(r["balance"]),
-                     "weekly_budget": to_rupees(r["weekly_budget"])} for r in rows]
+                     "weekly_amount": to_rupees(r["weekly_amount"]), "gate": r["gate"]} for r in rows]
 
     @staticmethod
     def _require_students(db, ids):
@@ -189,7 +237,7 @@ class Ledger:
     def _balances_paise(db, members) -> dict:
         marks = ",".join("?" * len(members))
         return {r[0]: r[1] for r in db.execute(
-            f"SELECT student_id, balance FROM envelopes WHERE student_id IN ({marks})", members)}
+            f"SELECT student_id, balance FROM pockets WHERE student_id IN ({marks})", members)}
 
     @staticmethod
     def _check(members, shares_paise: dict, bal: dict) -> dict:
@@ -265,9 +313,7 @@ class Ledger:
             oid = db.execute("INSERT INTO orders (plan_id, status, ts) VALUES (?, 'SIMULATED', ?)",
                              (plan_id, self._ts())).lastrowid
             for m in members:
-                db.execute("UPDATE envelopes SET balance = balance - ? WHERE student_id = ?", (shares[m], m))
-                db.execute("INSERT INTO splits (order_id, student_id, amount) VALUES (?, ?, ?)",
-                           (oid, m, shares[m]))
+                self._debit(db, m, shares[m], order_id=oid)
             return {**self._order(db, oid), "already_confirmed": False}
 
     @staticmethod
@@ -277,7 +323,7 @@ class Ledger:
                        (order_id,)).fetchone()
         bill = json.loads(o["bill"])
         splits = {r[0]: to_rupees(r[1]) for r in db.execute(
-            "SELECT student_id, amount FROM splits WHERE order_id = ? ORDER BY rowid", (order_id,))}
+            "SELECT student_id, amount FROM pocket_debits WHERE order_id = ? ORDER BY id", (order_id,))}
         return {"order_id": o["id"], "plan_id": o["plan_id"], "status": o["status"], "ts": o["ts"],
                 "members": json.loads(o["members"]), "query": o["query"],
                 "restaurant": bill["restaurant"], "items": bill["items"], "bill": bill["bill"],
@@ -291,7 +337,7 @@ class Ledger:
     # --- raw rows for metrics ---------------------------------------------------------------
 
     def rows(self, table: str) -> list:
-        if table not in ("students", "envelopes", "top_ups", "plans", "orders", "splits"):
+        if table not in TABLES:
             raise LedgerError(f"unknown table {table}")
         with self._tx() as db:
             return [dict(r) for r in db.execute(f"SELECT * FROM {table}")]

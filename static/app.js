@@ -31,11 +31,11 @@ class ApiError extends Error {
   }
 }
 
-async function api(path, body) {
+async function api(path, body, method = "POST") {
   let res;
   try {
     res = await fetch(path, body === undefined ? {} : {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
   } catch {
     throw new ApiError(0, { code: "network", message: "Can't reach the server." });
@@ -50,8 +50,10 @@ const FRIENDLY = {
   cart_not_empty: "Your Swiggy cart already has items. Empty it in the Swiggy app, then try again.",
   no_fit: "Nothing fits that budget. Try a bigger budget, fewer friends, or another dish.",
   plan_expired: "This price is more than 15 minutes old, so it may have changed.",
-  shortfall: "Someone can't cover their share right now. Top them up in Wallet, then confirm again.",
-  no_balance: "These friends have ₹0. Top up in Wallet, or set a budget.",
+  shortfall: "Someone can't cover their share right now. Top them up in Pocket, then confirm again.",
+  no_balance: "These friends have ₹0. Top up their Pockets, or set a budget.",
+  unknown_gate: "That gate isn't set up yet.",
+  price_changed: "Swiggy's price or stock changed. Find the meal again to see the new price.",
   duplicate_name: "There's already a friend with that name.",
   network: "Can't reach the server. Check your connection and try again.",
 };
@@ -83,45 +85,87 @@ for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("c
 // ---------- wallet ----------
 
 async function loadStudents() {
-  state.students = await api("/balances");
+  const [pockets, cfg] = await Promise.all([api("/pockets"), state.cfg ? state.cfg : api("/config")]);
+  state.cfg = cfg;
+  state.students = pockets;
   for (const id of [...state.selected]) if (!state.students.some((s) => s.id === id)) state.selected.delete(id);
   renderWallet();
   renderChips();
 }
 
+const meals = (n) => `≈ ${n} ${n === 1 ? "meal" : "meals"}`;
+
 function renderWallet() {
   const total = Math.round(state.students.reduce((t, s) => t + s.balance, 0) * 100) / 100;
+  const typical = state.cfg.typical_meal_cost;
   $("#wallet-total").replaceChildren(
     h("div", { class: "num" }, rupees(total)),
-    h("div", { class: "lbl" }, `Pooled balance · ${state.students.length} ${state.students.length === 1 ? "friend" : "friends"}`));
+    h("div", { class: "lbl" }, `In ${state.students.length} ${state.students.length === 1 ? "Pocket" : "Pockets"} · ` +
+      `a typical meal is ${rupees(typical)} (median real Swiggy bill per person)`));
   const list = $("#students");
   list.replaceChildren();
   if (!state.students.length) {
-    list.append(h("li", { class: "card hint" }, "No friends yet. Add someone below."));
+    list.append(h("li", { class: "card hint" }, "No hostelmates yet. Add someone below."));
     return;
   }
   for (const s of state.students) {
+    const presets = state.cfg.pocket_presets;
     list.append(h("li", { class: "card student" },
       h("div", { class: "top-line" }, h("h3", {}, s.name), h("span", { class: "balance" }, rupees(s.balance))),
-      h("div", { class: "chips", role: "group", "aria-label": `Top up ${s.name}` },
-        [100, 200, 500].map((amt) => h("button", {
-          type: "button", class: "chip amount", "aria-label": `Top up ${s.name} by ₹${amt}`,
-          onclick: (ev) => topUp(s, amt, ev.currentTarget),
-        }, `+₹${amt}`)))));
+      h("div", { class: "meta" }, h("span", { class: "meals" }, `${rupees(s.balance)} left ${meals(s.meals_left)}`),
+        ` · weekly ${s.weekly_amount ? rupees(s.weekly_amount) : "not set"}`, s.gate ? ` · ${s.gate}` : ""),
+      h("div", { class: "chips", role: "group", "aria-label": `Weekly Pocket for ${s.name}` },
+        presets.map((amt) => h("button", {
+          type: "button", class: "chip", "aria-pressed": String(s.weekly_amount === amt),
+          onclick: () => setWeekly(s, amt),
+        }, `₹${amt}/wk`)),
+        h("button", { type: "button", class: "chip", onclick: () => {
+          const v = parseFloat(prompt(`Weekly Pocket for ${s.name} (₹)`, s.weekly_amount || ""));
+          if (v >= 0) setWeekly(s, v);
+        } }, "Custom")),
+      h("div", { class: "row" },
+        h("button", { type: "button", class: "btn", onclick: () => openUpi(s, s.weekly_amount || presets[0]) },
+          "Top up"),
+        !s.gate && state.cfg.gates.length > 0 && h("button", { type: "button", class: "btn ghost",
+          onclick: () => setGate(s, state.cfg.gates[0]) }, `Set gate: ${state.cfg.gates[0]}`))));
   }
 }
 
-async function topUp(student, amount, btn) {
-  btn.disabled = true;
+async function setWeekly(student, amount) {
   try {
-    await api("/topup", { student_id: student.id, amount });
-    toast(`${student.name} +${rupees(amount)} (simulated)`);
+    await api(`/pockets/${student.id}`, { weekly_amount: amount }, "PUT");
     await loadStudents();
   } catch (e) {
     toast(friendly(e));
-  } finally {
-    btn.disabled = false;
   }
+}
+
+async function setGate(student, gate) {
+  try {
+    await api(`/pockets/${student.id}`, { gate }, "PUT");
+    await loadStudents();
+  } catch (e) {
+    toast(friendly(e));
+  }
+}
+
+function openUpi(student, amount) {
+  const dlg = $("#upi");
+  $("#upi-who").textContent = `To ${student.name}'s Pocket`;
+  $("#upi-amount").value = amount;
+  dlg.onclose = async () => {
+    if (dlg.returnValue !== "pay") return;
+    const amt = parseFloat($("#upi-amount").value);
+    try {
+      await api("/topup", { student_id: student.id, amount: amt, method: "upi" });
+      toast(`${student.name} +${rupees(amt)} (UPI · simulated)`);
+      await loadStudents();
+    } catch (e) {
+      toast(friendly(e));
+    }
+  };
+  dlg.returnValue = "";
+  dlg.showModal();
 }
 
 $("#add-student").addEventListener("submit", async (ev) => {
@@ -130,7 +174,7 @@ $("#add-student").addEventListener("submit", async (ev) => {
   const name = input.value.trim();
   if (!name) return;
   try {
-    await api("/students", { name });
+    await api("/students", { name, gate: state.cfg.gates[0] });
     input.value = "";
     toast(`Added ${name}`);
     await loadStudents();
@@ -144,7 +188,7 @@ $("#add-student").addEventListener("submit", async (ev) => {
 function renderChips() {
   const box = $("#friend-chips");
   box.replaceChildren();
-  if (!state.students.length) box.append(h("p", { class: "hint" }, "Add friends in Wallet first."));
+  if (!state.students.length) box.append(h("p", { class: "hint" }, "Add hostelmates in Pocket first."));
   for (const s of state.students) {
     box.append(h("button", {
       type: "button", class: "chip", "aria-pressed": String(state.selected.has(s.id)),
@@ -221,7 +265,7 @@ function renderPlan(p) {
         ? `short by ${rupees(m.shortfall)}`
         : `${rupees(m.balance_after)} left`)))),
     short && h("p", { class: "alert" },
-      `Short by ${rupees(p.check_budget.total_shortfall)} in total. Top up in Wallet, or pick a cheaper meal.`),
+      `Short by ${rupees(p.check_budget.total_shortfall)} in total. Top up in Pocket, or pick a cheaper meal.`),
     h("p", { class: "timer", id: "plan-timer" }),
     h("button", { type: "button", class: "btn wide", id: "confirm", disabled: short, onclick: confirmPlan },
       "Confirm (simulated)"));

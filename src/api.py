@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import metrics
+from .policy import address_index, load_policy, meals_left, typical_meal_cost
 from .budget_engine import fee_breakdown, load_tax_model
 from .ledger import (MAX_TOP_UP, DuplicateName, InsufficientBalance, Ledger, LedgerError, NotFound,
                      PlanExpired)
@@ -30,12 +31,19 @@ def fail(status: int, code: str, message: str, **extra):
 
 class StudentIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    weekly_budget: float = Field(default=0, ge=0)
+    weekly_amount: float = Field(default=0, ge=0, le=MAX_TOP_UP)
+    gate: str | None = Field(default=None, max_length=80)
+
+
+class PocketIn(BaseModel):
+    weekly_amount: float | None = Field(default=None, ge=0, le=MAX_TOP_UP)
+    gate: str | None = Field(default=None, max_length=80)
 
 
 class TopUpIn(BaseModel):
     student_id: int
     amount: float = Field(gt=0, le=MAX_TOP_UP)
+    method: Literal["upi"] = "upi"  # simulated UPI sheet; no money moves
 
 
 class PlanIn(BaseModel):
@@ -55,9 +63,9 @@ async def _swiggy():
 
 
 def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
-               samples_path: Path = SAMPLES_PATH, fee_model=load_tax_model) -> FastAPI:
+               samples_path: Path = SAMPLES_PATH, fee_model=load_tax_model, policy=load_policy) -> FastAPI:
     """client_factory: () -> async context manager yielding a client with `async call()`.
-    fee_model: () -> fee model dict (read per request, so a refit applies without restart)."""
+    fee_model / policy: () -> dict, read per request so edits apply without a restart."""
     app = FastAPI(title="HostelPool", description="Prototype on Swiggy MCP. No orders, no payments.")
     ledger = ledger or Ledger()
     # One Swiggy account = one cart: two plans at once would overwrite each other's cart.
@@ -78,13 +86,43 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
         except LedgerError as e:
             fail(400, "bad_request", str(e))
 
+    def check_gate(gate):
+        if gate is not None:
+            try:
+                address_index(policy(), gate)
+            except ValueError as e:
+                fail(400, "unknown_gate", str(e))
+
+    def pocket_view(b: dict) -> dict:
+        typical = typical_meal_cost(load_samples(samples_path), policy())
+        return {**b, "meals_left": meals_left(b["balance"], typical), "typical_meal_cost": typical,
+                "never_expires": {"text": "Never expires — stays normal Swiggy Money", "label": "Proposed"}}
+
+    @app.get("/config")
+    def get_config():
+        """Proposed-policy numbers for the UI (every one is labelled Proposed there)."""
+        p = policy()
+        return {**{k: v for k, v in p.items() if k != "gates"}, "gates": sorted(p["gates"]),
+                "typical_meal_cost": typical_meal_cost(load_samples(samples_path), p), "label": "Proposed"}
+
     @app.post("/students", status_code=201)
     def add_student(body: StudentIn):
-        return ledger_call(ledger.add_student, body.name, body.weekly_budget)
+        check_gate(body.gate)
+        return ledger_call(ledger.add_student, body.name, body.weekly_amount, body.gate)
+
+    @app.get("/pockets")
+    def pockets():
+        return [pocket_view(b) for b in ledger.balances()]
+
+    @app.put("/pockets/{student_id}")
+    def set_pocket(student_id: int, body: PocketIn):
+        check_gate(body.gate)
+        return pocket_view(ledger_call(ledger.set_pocket, student_id, body.weekly_amount, body.gate))
 
     @app.post("/topup")
     def top_up(body: TopUpIn):
-        return {**ledger_call(ledger.top_up, body.student_id, body.amount), "simulated": True}
+        return {**pocket_view(ledger_call(ledger.top_up, body.student_id, body.amount)),
+                "simulated": True, "method": "UPI · simulated"}
 
     @app.get("/balances")
     def balances():

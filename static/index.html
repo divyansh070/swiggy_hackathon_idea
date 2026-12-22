@@ -16,15 +16,16 @@
   <main id="main">
     <p id="toast" class="toast" role="status" aria-live="polite" hidden></p>
 
-    <!-- Wallet -->
+    <!-- Pocket -->
     <section id="wallet" class="screen" aria-labelledby="wallet-h">
-      <h2 id="wallet-h">Wallet</h2>
+      <h2 id="wallet-h">Meal Pocket</h2>
       <div id="wallet-total" class="card stat hero" aria-live="polite"></div>
-      <p class="hint">Top-ups are simulated: no money moves.</p>
+      <p class="hint">Top-ups are simulated (UPI sheet): no money moves. <span class="tag proposed">Proposed</span>
+        Never expires — stays normal Swiggy Money.</p>
       <ul id="students" class="cards"></ul>
       <form id="add-student" class="row">
         <label for="new-name" class="sr-only">Friend's name</label>
-        <input id="new-name" name="name" placeholder="Add a friend by name" maxlength="80" required autocomplete="off">
+        <input id="new-name" name="name" placeholder="Add a hostelmate by name" maxlength="80" required autocomplete="off">
         <button type="submit" class="btn">Add</button>
       </form>
     </section>
@@ -66,10 +67,25 @@
     </section>
   </main>
 
+  <dialog id="upi" aria-labelledby="upi-h">
+    <form method="dialog">
+      <h3 id="upi-h">Top up Pocket</h3>
+      <p class="tag sim">UPI · simulated</p>
+      <p id="upi-who" class="hint"></p>
+      <label for="upi-amount">Amount (₹)</label>
+      <input id="upi-amount" type="number" inputmode="numeric" min="1" max="10000" step="1" required>
+      <p class="hint">No UPI app opens and no money moves. This only updates the prototype's ledger.</p>
+      <div class="row">
+        <button value="cancel" formnovalidate class="btn ghost">Cancel</button>
+        <button id="upi-pay" value="pay" class="btn">Pay (simulated)</button>
+      </div>
+    </form>
+  </dialog>
+
   <footer class="foot">Built on Swiggy MCP · prototype: no real orders or payments</footer>
 
   <nav class="tabs" aria-label="Screens">
-    <button type="button" data-tab="wallet" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h14a2 2 0 0 1 2 2v3"/><path d="M3 5v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/><path d="M21 12h-4a2 2 0 0 0 0 4h4z"/></svg>Wallet</button>
+    <button type="button" data-tab="wallet" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h14a2 2 0 0 1 2 2v3"/><path d="M3 5v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/><path d="M21 12h-4a2 2 0 0 0 0 4h4z"/></svg>Pocket</button>
     <button type="button" data-tab="meal"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.2a5 5 0 0 1 5.5 4.8"/></svg>Group meal</button>
     <button type="button" data-tab="insights"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><rect x="5" y="11" width="3" height="7" rx="1"/><rect x="10.5" y="6" width="3" height="12" rx="1"/><rect x="16" y="13" width="3" height="5" rx="1"/></svg>Insights</button>
   </nav>
