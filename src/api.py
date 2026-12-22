@@ -341,9 +341,9 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
         """Estimated share of member `who` (index) if the pool had these dishes."""
         return captain.estimate(prices, fee_model(), rid)["shares"][who]
 
-    async def menu_for(pool: dict) -> list:
+    async def menu_for(pool: dict, fresh: bool = False) -> list:
         hit = menus.get(pool["code"])
-        if hit and hit[0] > ledger.now():
+        if hit and hit[0] > ledger.now() and not fresh:
             return hit[1]
         dishes = []
         async with client_factory() as client:
@@ -384,6 +384,9 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
             "estimate": None if locked else est,
             "coupon": (pool["live"] or {}).get("coupon") if locked else None,
             "fee_ladder": fee,
+            "stock_check": {"at_open": bool((pool["live"] or {}).get("stock_checked_at_open")),
+                            "sold_out_at_open": (pool["live"] or {}).get("sold_out_at_open", []),
+                            "label": "Live from Swiggy"},
             "swiggy_delivery_charge": {"amount": real["delivery_charge"] if real else None,
                                        "label": "Live from Swiggy" if real else "read at lock"},
             "starter": {"amount": float(pol["anchor_starter_credit"]), "min_joiners": pol["starter_credit_min_joiners"],
@@ -433,13 +436,21 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
             anchor, *rest = r["picks"]
             pockets = {b["id"]: b for b in ledger.balances()}
             gate = pockets[anchor["member_id"]]["gate"]
+            # Stock is checked before the pool opens (deck, slide 3), not only at lock
+            probe = {"code": f"new-{r['restaurant']['id']}", "address_index": r["address"]["index"],
+                     "restaurant": r["restaurant"], "closes_at": (ledger.now() + window()).isoformat()}
+            stock = {d["menu_item_id"]: d["inStock"] for d in await menu_for(probe, fresh=True)}
+            if not stock.get(str(anchor["menu_item_id"])):
+                fail(409, "anchor_out_of_stock", f"{anchor['dish']} is out of stock at {r['restaurant']['name']} right now")
+            sold_out = [p for p in rest if not stock.get(str(p["menu_item_id"]))]
             dish = {"menu_item_id": anchor["menu_item_id"], "name": anchor["dish"], "price": anchor["price"]}
-            prices = [anchor["price"]]
             pool = ledger_call(lambda: book.create(
                 anchor["member_id"], r["restaurant"], dish, gate=gate, address_index=r["address"]["index"], slot=slot,
-                window=window(), cap=anchor.get("cap"), invites=rest,
-                live={"bill": r["bill"], "coupon": r.get("coupon"), "source": "captain"},
-                need=need_for(prices, r["restaurant"]["id"], 0)))
+                window=window(), cap=anchor.get("cap"), invites=[p for p in rest if p not in sold_out],
+                live={"bill": r["bill"], "coupon": r.get("coupon"), "source": "captain",
+                      "stock_checked_at_open": True, "sold_out_at_open": [p["dish"] for p in sold_out]},
+                need=need_for([anchor["price"]], r["restaurant"]["id"], 0)))
+            menus[pool["code"]] = menus.pop(probe["code"])
             return pool_view(pool, request)
         if body.anchor_id is None or not body.restaurant_id or not body.menu_item_id:
             fail(400, "bad_request", "give plan_id, or anchor_id + restaurant_id + menu_item_id")
@@ -453,7 +464,7 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
             fail(400, "unknown_gate", str(e))
         probe = {"code": f"new-{body.restaurant_id}", "address_index": idx, "restaurant": {"id": body.restaurant_id},
                  "closes_at": (ledger.now() + window()).isoformat()}
-        dishes = await menu_for(probe)
+        dishes = await menu_for(probe, fresh=True)
         d = next((x for x in dishes if x["menu_item_id"] == body.menu_item_id and x["inStock"]), None)
         if d is None:
             fail(404, "dish_not_found", "that dish isn't on this restaurant's menu right now")
@@ -464,7 +475,7 @@ def create_app(ledger: Ledger | None = None, client_factory=_swiggy,
             fail(409, "restaurant_closed", "that restaurant is closed right now")
         pool = ledger_call(lambda: book.create(
             body.anchor_id, {"id": body.restaurant_id, "name": m["restaurant"].get("name", "Restaurant")}, d,
-            gate=gate, address_index=idx, slot=slot, window=window(), cap=body.cap,
+            gate=gate, address_index=idx, slot=slot, window=window(), cap=body.cap, live={"stock_checked_at_open": True},
             need=need_for([d["price"]], body.restaurant_id, 0)))
         menus[pool["code"]] = menus.pop(probe["code"])
         return pool_view(pool, request)

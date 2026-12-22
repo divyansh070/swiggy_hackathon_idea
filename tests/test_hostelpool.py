@@ -471,8 +471,9 @@ def test_lock_out_of_stock_member_removed_and_not_charged(hp):
     assert {b["id"]: b["balance"] for b in ledger.balances()}[ids[2]] == before[ids[2]]
     assert sum(round(m["share"] * 100) for m in r["members"]) == round(r["bill"]["to_pay"] * 100)
     assert r["starter"]["credited"] == 0  # only 1 joiner left
-    fake.sold_out = {"11"}  # the anchor's own dish
+    fake.sold_out = set()
     other = start_pool(c, ids)["code"]
+    fake.sold_out = {"11"}  # the anchor's own dish sells out after the pool opened
     r = c.post(f"/pools/{other}/lock", json={"student_id": ids[0]})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "anchor_out_of_stock"
 
@@ -786,3 +787,24 @@ def test_accuracy_run_keeps_finished_rows_when_the_server_dies(monkeypatch, tmp_
     monkeypatch.setattr(accuracy, "check_plan", lambda res, model: {k: True for k in accuracy.CHECKS} | {"fee_model_error": 0})
     rows = anyio.run(lambda: accuracy.run_live(None, 5, 0, log=lambda *_: None, samples_path=tmp_path / "s"))
     assert len(calls) == 2 and "checks" in rows[0] and rows[1]["error"] == "stopped: ConnectionError"
+
+
+def test_stock_is_checked_when_a_pool_opens(hp):
+    c, fake, clock, ledger = pool_env(hp)
+    ids = create_four(c)
+    plan = c.post("/captain", json={"members": [{"id": i, "cap": cp} for i, cp in zip(ids, (145, 120, 160, 140))],
+                                    "text": "veg thali"}).json()
+    fake.sold_out = {"12"}  # Dhruv's Paneer Thali sells out between the Captain and "Start pool"
+    n = fake.calls.count("get_restaurant_menu")
+    pool = c.post("/pools", json={"plan_id": plan["plan_id"]}).json()
+    assert fake.calls.count("get_restaurant_menu") > n
+    assert pool["stock_check"]["at_open"] and pool["stock_check"]["sold_out_at_open"] == ["Paneer Thali"]
+    assert [i["name"] for i in pool["invites"]] == ["Arpit", "Jay"]
+    fake.sold_out = {"11"}  # the anchor's own dish
+    r = c.post("/pools", json={"plan_id": plan["plan_id"]})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "anchor_out_of_stock"
+    fake.sold_out = {"13"}
+    r = c.post("/pools", json={"anchor_id": ids[1], "restaurant_id": "R1", "menu_item_id": "13"})
+    assert r.status_code == 404 and r.json()["detail"]["code"] == "dish_not_found"
+    ok = c.post("/pools", json={"anchor_id": ids[1], "restaurant_id": "R1", "menu_item_id": "14"}).json()
+    assert ok["stock_check"]["at_open"]

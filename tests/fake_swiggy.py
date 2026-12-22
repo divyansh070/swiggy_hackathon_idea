@@ -95,7 +95,9 @@ class FakeMarket(FakeSwiggy):
             rid = kw["restaurantId"]
             names = {i["restaurant_id"]: i["restaurant_name"] for i in self.items}
             return {"restaurant": {"id": rid, "name": names.get(rid, "Late Night Rolls"), "isOpen": rid not in self.closed},
-                    "categories": [{"title": "All", "items": self.menus.get(rid, [])}]}
+                    "categories": [{"title": "All", "items": [
+                        {**d, "inStock": 0 if d["id"] in self.sold_out else d["inStock"]}
+                        for d in self.menus.get(rid, [])]}]}
         if name == "update_food_cart":
             self.added, self.applied = kw["cartItems"], None
             for d in self.menus.get(kw["restaurantId"], []):

@@ -526,6 +526,8 @@ function renderPool() {
       h("span", { class: "hint" }, `Code ${p.code} · ${p.slot.replace("_", " ")}`)),
     h("h3", {}, p.restaurant.name),
     h("p", { class: "meta" }, `Pickup: ${p.gate || "gate not set"}`),
+    p.stock_check.at_open && h("p", { class: "hint" }, "Stock checked with Swiggy before the pool opened ", live(),
+      p.stock_check.sold_out_at_open.length ? ` — sold out, not invited: ${p.stock_check.sold_out_at_open.join(", ")}.` : ""),
     p.status === "OPEN" && h("div", {}, h("div", { class: "countdown", id: "pool-timer" }, mmss(p.seconds_left)),
       h("div", { class: "hint" }, p.joins_open ? "left to join" : "timer ended")),
     h("h3", {}, `${p.members.length} in`),

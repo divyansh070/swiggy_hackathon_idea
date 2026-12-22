@@ -122,3 +122,8 @@ reproduces all eight numbers in the deck table (−₹2/−1.4, +₹16/11.2, +�
 **other cost ₹5.90 per order, alone delivery fee ₹31.90**. Both are back-solved, not from the deck; they
 are marked "fitted" in config and in the UI. Replace them (or the formula) when the deck's own
 model is available. The cost row (₹68/₹36/₹25/₹20) is exact.
+
+### Stock check at pool open
+Both ways of opening a pool now read `get_restaurant_menu` fresh (not from cache) before the pool exists:
+the anchor's dish out of stock → 409 `anchor_out_of_stock`; Captain invitees whose dish is out of stock are
+not invited and are listed in the pool room. Lock still re-verifies with a real cart.

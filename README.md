@@ -36,7 +36,7 @@ flowchart LR
 | `get_addresses` | First call of every live session; the gate maps to a saved address by index (no address text stored) |
 | `search_menu` | Captain: find dishes near the gate that fit each cap |
 | `search_restaurants` | Captain fallback when dish search is thin; open/closed status |
-| `get_restaurant_menu` | Restaurant open check; joiners' dish list (cached per pool) |
+| `get_restaurant_menu` | Restaurant open check; stock check when a pool opens; joiners' dish list (cached per pool) |
 | `get_food_cart` | Read the cart before touching it (must be empty), read the real bill, verify the flush |
 | `update_food_cart` | Build the real cart for the bill |
 | `flush_food_cart` | Always, in `finally`, then read back to confirm it is empty |
@@ -56,6 +56,7 @@ Everything else (order, payment, address create/delete, tracking of real orders)
 | Per-person shares, savings vs solo | Our arithmetic on the real bill (exact to the paisa); "solo" cost is a fee-model estimate |
 | Anchor Pools: 15-min room, joins, timer, roll/cancel, join codes | **Simulated** room in our DB (`pools`, `pool_members`); `DEMO_SPEED` shortens the timer |
 | Joiners' dish list | **Live from Swiggy** (`get_restaurant_menu`, cached for the pool's lifetime) |
+| Stock check when a pool opens (anchor's dish must be in stock; sold-out invitees aren't invited) | **Live from Swiggy** (`get_restaurant_menu` `inStock`) |
 | Lock re-verify (real bill, coupons, sold-out removal, price diff) | **Live from Swiggy**, cart flushed after |
 | Delivery per order: alone = Swiggy's standard charge, 2 = ₹15, 3+ = free (meals ≤ ₹199) | **Proposed** ladder; the "standard" step is **Live from Swiggy** (delivery charge on the real bill) |
 | ₹15 anchor starter credit | **Proposed**; credited to the simulated Pocket |
